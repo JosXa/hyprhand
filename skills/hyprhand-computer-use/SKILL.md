@@ -45,7 +45,7 @@ hyprhand --agent me observe [--window W] [--interactive] [--annotated [--region 
 hyprhand --agent me click eN|W|x,y [--in W] [--double] [--button right] [--physical] [--stay] [--label "Send"]
 hyprhand --agent me move eN|W|x,y [--label "Looking at totals"]
 hyprhand --agent me type "text" [--into eN|W] [--append] [--submit] [--keyboard] [--stay]
-hyprhand --agent me key ctrl+l Return [--to W] [--stay]
+hyprhand --agent me key ctrl+l Return [--to W] [--stay] [--physical] [--hold ms]
 hyprhand --agent me scroll down --amount 3 --at eN|W|x,y
 hyprhand --agent me drag --from eN|x,y --to eN|x,y [--duration 800]
 hyprhand --agent me set-value eN 42
@@ -69,6 +69,7 @@ hyprhand doctor
 - `click eN` runs the element's accessibility action (Press, Click, Activate, Toggle for checkboxes). It does not touch the real pointer or focus, so it works on background windows and in parallel. List items, tree items, and tabs use a real click, because their accessibility action only selects.
 - `type --into eN` sets an editable text field's content directly. `--submit` then presses Enter in that window.
 - Everything else (coordinates, `--double`, right clicks, drags, scrolls, keys, typing without an editable element) uses real input. hyprhand serializes it across agents with a lock and pauses hover focus (`input:follow_mouse`) while it runs, then puts the user's pointer and focused window back. If keyboard focus still moves, for example because the user clicked elsewhere, `type` and `key` stop with an error before sending more input; observe and retry. Add `--stay` when the next step needs the focus to stay, such as a menu that closes when focus leaves or a click that focuses a composer before `type`.
+- Games under Wine or Proton ignore the default key taps: they come from a virtual keyboard with no hold time. Pass `--physical` (uinput keyboard through ydotool, 80 ms hold) or `--hold ms` for longer holds, such as skipping cutscenes. Focus is checked before each combo, so keys never land in another window.
 - `type` and `key` without a target go to your agent's last used window.
 
 ## Rules

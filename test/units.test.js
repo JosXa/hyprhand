@@ -4,7 +4,7 @@ import { boxToCrop, outputScale, parseBox, zoomAround } from '../lib/capture.js'
 import { helpText, parseCommandLine } from '../lib/cli.js'
 import { commands, normalizeInput } from '../lib/commands.js'
 import { dispatcher, resolveWindow } from '../lib/hypr.js'
-import { parseKeyCombo } from '../lib/input.js'
+import { evdevKeyCode, parseKeyCombo } from '../lib/input.js'
 import { tools } from '../lib/mcp.js'
 import { frontmostSibling, gatherDialogs, screenItems, workWindow } from '../lib/screen.js'
 import { hostHyprlandInstance } from '../lib/session.js'
@@ -133,4 +133,9 @@ test('helpText lists defaults and required flags', () => {
   assert.match(text, /hyprhand scroll \[direction\]/)
   assert.match(text, /--amount\s+Wheel notches \(default 3, number\)/)
   assert.match(helpText(commands, 'type'), /hyprhand type <text>/)
+})
+
+test("physical keys map keysyms to evdev codes", () => {
+  assert.deepEqual(["space", "Return", "Escape", "a", "M", "0", "F12", "Down"].map(evdevKeyCode), [57, 28, 1, 30, 50, 11, 88, 108])
+  assert.throws(() => evdevKeyCode("XF86AudioPlay"), /no physical key code/)
 })
