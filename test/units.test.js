@@ -86,6 +86,17 @@ test('a dialog that opened on another workspace is moved and centered over its a
   assert.equal(frontmostSibling(main, [main, { ...dialog, workspace: '6' }]).id, 'w2')
 })
 
+test('a dialog follows its app to workspaces that have a name instead of a number', () => {
+  const dialog = window({ id: 'w2', address: '0x2', floating: true, workspace: '1', workspaceId: 1 })
+  const destination = (workspace) => {
+    const calls = []
+    gatherDialogs(window({ workspace, workspaceId: null }), [dialog], (expression) => calls.push(expression))
+    return calls[0]
+  }
+  assert.match(destination('special:chats'), /workspace = "special:chats"/)
+  assert.match(destination('work'), /workspace = "name:work"/)
+})
+
 test('dispatcher serializes arguments as Lua values with escaped strings', () => {
   assert.equal(dispatcher('exec_cmd', 'say "hi"\\there\n'), 'hl.dsp.exec_cmd("say \\"hi\\"\\\\there\\n")')
   assert.equal(dispatcher('window.float', { action: 'toggle', window: 'address:0x1' }), 'hl.dsp.window.float({ action = "toggle", window = "address:0x1" })')
