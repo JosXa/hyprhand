@@ -33,3 +33,45 @@ pub fn parse_reference(text: str) -> Reference fails { hyprhand.Problem } {
     if text.byte(0) == 101 && is_digits(text[1..text.len()]) { return .Element(text.clone()) }
     point(text) ?? .Window(text.clone())
 }
+
+pub struct Aim {
+    x: i64
+    y: i64
+    bounds: Option<hyprhand.Box>
+    window: Option<hyprhand.hypr.Window>
+    element: Option<hyprhand.a11y.Element>
+    label: Option<str>
+}
+
+pub fn unknown_element(id: str, agent: str) -> hyprhand.Problem {
+    hyprhand.problem("Unknown element \"$id\" for agent \"$agent\"; ids come from your latest observe or find")
+}
+
+pub fn at_element(element: hyprhand.a11y.Element, windows: Vec<hyprhand.hypr.Window>) -> Aim {
+    let (x, y) = element.bounds.center()
+    let window: Option<hyprhand.hypr.Window> = .None
+    for w in windows { if w.id == element.window { window = .Some(w.clone()) } }
+    let label = if element.name == "" { element.role.clone() } else { element.name.clone() }
+    Aim { x: x, y: y, bounds: .Some(element.bounds), window: window, element: .Some(element.clone()), label: .Some(label) }
+}
+
+pub fn at_window(window: hyprhand.hypr.Window) -> Aim {
+    let (x, y) = window.bounds.center()
+    Aim { x: x, y: y, bounds: .Some(window.bounds), window: .Some(window.clone()), element: .None, label: .Some(window.app.clone()) }
+}
+
+pub fn at_point(x: f64, y: f64, base: Option<hyprhand.hypr.Window>, windows: Vec<hyprhand.hypr.Window>) -> Aim {
+    if base is .Some(w) {
+        return Aim { x: (w.bounds.x.to_f64() + x).round().to_i64(), y: (w.bounds.y.to_f64() + y).round().to_i64(), bounds: .None, window: .Some(w.clone()), element: .None, label: .None }
+    }
+    let column = x.round().to_i64()
+    let row = y.round().to_i64()
+    let window: Option<hyprhand.hypr.Window> = .None
+    for w in windows {
+        if w.visible && w.bounds.contains(column, row) {
+            window = .Some(w.clone())
+            break
+        }
+    }
+    Aim { x: column, y: row, bounds: .None, window: window, element: .None, label: .None }
+}

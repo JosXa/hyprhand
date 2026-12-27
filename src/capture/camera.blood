@@ -1,0 +1,37 @@
+namespace hyprhand.capture
+
+const TAKES: u64 = 3
+const LARGEST_PICTURE: u64 = 400_000_000
+
+pub service Camera { fn grab(box: hyprhand.Box) -> Vec<u8> fails { hyprhand.Problem }; }
+
+fn run_grim(box: hyprhand.Box, environment: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { hyprhand.Problem } {
+    let command = std.sys.Command { args: ["-g", "${box.x},${box.y} ${box.w}x${box.h}", "-"], env: .Some(environment.clone()), timeout_ns: 10_000_000_000, ..std.sys.command("grim") }
+    let output = std.sys.run_bytes(command, LARGEST_PICTURE) catch { e => fail hyprhand.problem("grim could not take the screenshot: $e") }
+    output.stdout
+}
+
+pub layer Camera.Grim(environment: Vec<str>): Camera needs { std.sys.Process } {
+    fn grab(box: hyprhand.Box) -> Vec<u8> fails { hyprhand.Problem } { run_grim(box, environment)? }
+}
+
+fn grab_unveiled(desk: hyprhand.input.Desk, box: hyprhand.Box) -> Vec<u8>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, Camera }
+    fails { hyprhand.Problem }
+{
+    desk.settle_layout()
+    for _ in 0..TAKES {
+        let .Some(curtain) = hyprhand.cursors.draw_curtain(desk.directory) else { return Camera.grab(box)? }
+        let taken = try Camera.grab(box)
+        let stayed_hidden = hyprhand.cursors.Curtain.open(move curtain)
+        let picture = taken?
+        if stayed_hidden { return picture }
+    }
+    fail hyprhand.problem("The agent cursors could not be hidden, so the screenshot was not used")
+}
+
+pub layer Camera.Unveiled(desk: hyprhand.input.Desk): Camera
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, Camera }
+{
+    fn grab(box: hyprhand.Box) -> Vec<u8> fails { hyprhand.Problem } { grab_unveiled(desk, box)? }
+}

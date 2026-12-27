@@ -1,0 +1,49 @@
+namespace hyprhand.cursors
+
+const TRIP_PATIENCE: i64 = 6_000_000_000
+
+pub service Cursors {
+    fn show(message: Message);
+    fn begin(message: Message);
+}
+
+pub layer Cursors.Off: Cursors {
+    fn show(message: Message) {}
+    fn begin(message: Message) {}
+}
+
+pub struct Troupe { directory: str, display: str, name: str, color: str, complains: bool }
+
+fn Troupe.signed(t: Troupe, message: Message) -> Message needs { hyprhand.hypr.Compositor } {
+    let from: Option<Vec<f64>> = match try hyprhand.hypr.pointer() {
+        .Ok((x, y)) => .Some([x.to_f64(), y.to_f64()]),
+        .Err(_) => .None,
+    }
+    Message { agent: .Some(t.name.clone()), color: .Some(t.color.clone()), from: from, ..message.clone() }
+}
+
+fn Troupe.show(t: Troupe, message: Message)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Stdio, hyprhand.hypr.Compositor }
+{
+    let outcome = try ask(t.directory, t.display, t.signed(message), TRIP_PATIENCE)
+    if !t.complains { return }
+    match outcome {
+        .Ok(reply) => { if reply.error is .Some(why) { std.sys.Stdio.eprintln("cursor overlay: $why") } },
+        .Err(e) => std.sys.Stdio.eprintln(e.message()),
+    }
+}
+
+fn Troupe.begin(t: Troupe, message: Message)
+    needs { std.sys.Unix, std.sys.Net, hyprhand.hypr.Compositor }
+{
+    let fd = std.sys.Unix.connect(socket_path(t.directory)) catch { _ => return }
+    std.sys.Net.send(fd, "${std.json.encode(t.signed(message))}\n") catch { _ => {} }
+    hang_up(move fd)
+}
+
+pub layer Cursors.Live(troupe: Troupe): Cursors
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Stdio, hyprhand.hypr.Compositor }
+{
+    fn show(message: Message) { troupe.show(message) }
+    fn begin(message: Message) { troupe.begin(message) }
+}

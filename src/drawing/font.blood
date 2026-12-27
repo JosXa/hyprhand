@@ -1,4 +1,4 @@
-namespace hyprhand.cursors
+namespace hyprhand.drawing
 
 pub struct BadFont {}
 
@@ -223,4 +223,16 @@ pub fn Font.outline(f: Font, glyph: u64, tf: svg.Transform, depth: u32, mut out:
         f.outline(part, svg.tf_mul(tf, place), depth + 1, mut out)?
         if flags & 0x20 == 0 { return }
     }
+}
+
+pub fn Font.width(f: Font, text: str, size: f64) -> f64 {
+    let width = 0.0
+    for c in text.chars() { width += (f.advance(f.glyph(c.to_u64()) ?? 0) ?? 0.0) * size }
+    width
+}
+
+pub fn find_font() -> Option<Font> needs { std.sys.Process, std.sys.Fs } {
+    let found = std.sys.Process.run(std.sys.Command { args: ["-f", "%{file}", "sans:semibold:fontformat=TrueType"], timeout_ns: 2_000_000_000, ..std.sys.command("fc-match") }) catch { _ => return .None }
+    let data = std.sys.Fs.read_regular_bounded(found.stdout, 64_000_000) catch { _ => return .None }
+    (try open_font(move data.into_vec())).ok()
 }

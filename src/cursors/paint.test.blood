@@ -44,7 +44,7 @@ fn square_font() -> Vec<u8> {
 }
 
 test "a font gives widths, outlines and combined glyphs" {
-    let font = open_font(square_font())?
+    let font = hyprhand.drawing.open_font(square_font())?
     assert font.glyph(97)? == 1 && font.glyph(98)? == 2 && font.glyph(99)? == 0
     assert font.advance(1)? == 0.6 && font.advance(2)? == 0.6
     let path = svg.path_buf_new(8)
@@ -62,9 +62,9 @@ test "a truncated font is refused or drawn without a crash" {
     for length in 0..whole.len() {
         let part: Vec<u8> = []
         for i in 0..length { part.push(whole[i]) }
-        let .Ok(font) = try open_font(part) else { continue }
+        let .Ok(font) = try hyprhand.drawing.open_font(part) else { continue }
         let path = svg.path_buf_new(8)
-        for glyph in 0..3 { font.outline(glyph, svg.tf_identity(), 0, mut path) catch { BadFont { .. } => {} } }
+        for glyph in 0..3 { font.outline(glyph, svg.tf_identity(), 0, mut path) catch { hyprhand.drawing.BadFont { .. } => {} } }
     }
 }
 
@@ -77,7 +77,7 @@ fn busy_stage() -> Stage fails { std.json.Bad } {
 
 test "everything drawn lies inside the reported areas, and an area matches the full picture" {
     let s = busy_stage()?
-    let p = painter(.Some(open_font(square_font())?))
+    let p = painter(.Some(hyprhand.drawing.open_font(square_font())?))
     for scale in [1.0f64, 1.3333, 2.0] {
         let v = View { x: 10.0, y: 5.0, scale: scale }
         let whole = Area { x0: 0, y0: 0, x1: 700, y1: 600 }
@@ -111,6 +111,6 @@ test "everything drawn lies inside the reported areas, and an area matches the f
 }
 
 test "colours are stored as the compositor expects" {
-    assert tint(0xff8000, 1.0) == 0xffff8000
-    assert tint(0xffffff, 0.5) == 0x80808080
+    assert hyprhand.drawing.tint(0xff8000, 1.0) == 0xffff8000
+    assert hyprhand.drawing.tint(0xffffff, 0.5) == 0x80808080
 }

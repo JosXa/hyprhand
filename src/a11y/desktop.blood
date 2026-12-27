@@ -32,26 +32,43 @@ fn find_accessibility_bus(mut session: hyprhand.dbus.Bus) -> str
     reply[0].as_str() ?? ""
 }
 
-fn dial(session_bus: str, uid: u32) -> std.sync.Mutex<hyprhand.dbus.Bus>
+linear struct Line { bus: Option<hyprhand.dbus.Bus> }
+
+fn dial(session_bus: str, uid: u32) -> hyprhand.dbus.Bus
     needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { hyprhand.dbus.Error }
 {
     let session = hyprhand.dbus.connect(session_bus, uid, PATIENCE)?
     let found = try find_accessibility_bus(mut session)
     hyprhand.dbus.Bus.close(move session)
-    std.sync.Mutex.new(move hyprhand.dbus.connect(found?, uid, PATIENCE)?)
+    hyprhand.dbus.connect(found?, uid, PATIENCE)?
 }
 
-pub layer Desktop.Live(move session_bus: str, uid: u32): Desktop
+fn close_line(move line: std.sync.Mutex<Line>) needs { std.sys.Net } {
+    let Line { bus } = move std.sync.Mutex.into_inner(move line)
+    if move bus is .Some(open) { hyprhand.dbus.Bus.close(move open) }
+}
+
+fn Line.call(mut line: Line, call: hyprhand.dbus.Call, session_bus: str, uid: u32) -> Vec<hyprhand.dbus.Value>
     needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { hyprhand.dbus.Error }
 {
-    let line: std.sync.Mutex<hyprhand.dbus.Bus> = dial(session_bus, uid)?
-    defer hang_up(move line)
+    let bus = match move std.mem.replace(mut line.bus, .None) { .Some(open) => move open, .None => dial(session_bus, uid)? }
+    let outcome = try bus.call(call, PATIENCE)
+    let usable = match outcome { .Ok(_) => true, .Err(e) => e is .Remote { name: _, message: _ } || e is .TimedOut }
+    if usable { if move std.mem.replace(mut line.bus, .Some(move bus)) is .Some(stale) { hyprhand.dbus.Bus.close(move stale) } } else { hyprhand.dbus.Bus.close(move bus) }
+    outcome?
+}
+
+pub layer Desktop.Live(session_bus: str, uid: u32): Desktop
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let line: std.sync.Mutex<Line> = std.sync.Mutex.new(Line { bus: .None })
+    defer close_line(move line)
 
     fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
-        std.sync.Mutex.with(line) { mut bus =>
-            bus.call(hyprhand.dbus.Call { destination: peer.clone(), path: path.clone(), interface: interface.clone(), member: member.clone(), args: args.clone() }, PATIENCE)?
+        std.sync.Mutex.with(line) { mut open =>
+            open.call(hyprhand.dbus.Call { destination: peer.clone(), path: path.clone(), interface: interface.clone(), member: member.clone(), args: args.clone() }, session_bus, uid)?
         }
     }
 }

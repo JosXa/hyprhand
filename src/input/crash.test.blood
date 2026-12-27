@@ -140,7 +140,7 @@ fn desk() -> Desk { Desk { directory: "/run", signature: "here", nested: false, 
 fn drag_and_press() -> bool needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands } {
     let d = desk()
     let done = try d.with_real_input(Grip { window: .None, stay: false, keyboard: false }) {
-        match try d.drag(Drag { from_x: 0, from_y: 0, to_x: 30, to_y: 0, button: .Right, millis: 16 }) {
+        match try d.drag(Drag { from_x: 0, from_y: 0, to_x: 30, to_y: 0, button: .Right, millis: 16 }, { => () }) {
             .Err(e) => .Err(e),
             .Ok(_) => try d.press_physical_keys([[29, 46]], .None, 80),
         }

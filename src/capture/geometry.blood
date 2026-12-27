@@ -8,8 +8,6 @@ pub struct Area { x: f64, y: f64, w: f64, h: f64 }
 @derive(Copy)
 pub struct Edges { top: f64, bottom: f64, left: f64, right: f64 }
 
-pub struct Monitor { name: str, x: i64, y: i64, width: i64, height: i64, scale: f64 }
-
 pub fn parse_box(text: str) -> hyprhand.Box fails { hyprhand.Problem } {
     let sides: Vec<i64> = []
     for part in std.text.split(text, ",") {
@@ -23,7 +21,7 @@ pub fn parse_box(text: str) -> hyprhand.Box fails { hyprhand.Problem } {
     hyprhand.Box { x: sides[0], y: sides[1], w: sides[2], h: sides[3] }
 }
 
-pub fn output_scale(box: hyprhand.Box, monitors: Vec<Monitor>) -> f64 {
+pub fn output_scale(box: hyprhand.Box, monitors: Vec<hyprhand.hypr.Monitor>) -> f64 {
     let largest: Option<f64> = .None
     for m in monitors {
         let right = m.x.to_f64() + m.width.to_f64() / m.scale
@@ -34,7 +32,7 @@ pub fn output_scale(box: hyprhand.Box, monitors: Vec<Monitor>) -> f64 {
     largest ?? 1.0
 }
 
-pub fn choose_area(window: Option<hyprhand.hypr.Window>, part: Option<str>, monitors: Vec<Monitor>) -> hyprhand.Box fails { hyprhand.Problem } {
+pub fn choose_area(window: Option<hyprhand.hypr.Window>, part: Option<str>, monitors: Vec<hyprhand.hypr.Monitor>) -> hyprhand.Box fails { hyprhand.Problem } {
     let box = match part {
         .Some(text) => {
             let inner = parse_box(text)?

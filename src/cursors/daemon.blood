@@ -115,12 +115,6 @@ fn Daemon.run(mut d: Daemon)
         }
     }
 }
-fn find_font() -> Option<Font> needs { std.sys.Process, std.sys.Fs } {
-    let found = std.sys.Process.run(std.sys.Command { args: ["-f", "%{file}", "sans:semibold:fontformat=TrueType"], timeout_ns: 2_000_000_000, ..std.sys.command("fc-match") }) catch { _ => return .None }
-    let data = std.sys.Fs.read_regular_bounded(found.stdout, 64_000_000) catch { _ => return .None }
-    (try open_font(move data.into_vec())).ok()
-}
-
 fn open_door(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
     std.sys.Fs.remove_tree(path)?
     std.sys.Unix.listen_with_mode(path, 32, 384)?
@@ -136,7 +130,7 @@ pub fn serve(directory: str, display: str)
     }
     defer { std.sys.Fs.Lock.release(move lock) }
     let poller = std.sys.Poll.open()?
-    let overlay = open_overlay(display, move painter(move find_font()), 5_000_000_000)?
+    let overlay = open_overlay(display, move painter(move hyprhand.drawing.find_font()), 5_000_000_000)?
     let listener = match try open_door(path) {
         .Ok(door) => move door,
         .Err(e) => {

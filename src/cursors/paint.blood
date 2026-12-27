@@ -48,37 +48,9 @@ fn View.area(v: View, x0: f64, y0: f64, x1: f64, y1: f64) -> Area {
     }
 }
 
-pub struct Painter {
-    font: Option<Font>
-    path: svg.PathBuf
-    outline: svg.PathBuf
-    strokes: svg.StrokeScratch
-}
+pub struct Painter { font: Option<hyprhand.drawing.Font>, pen: hyprhand.drawing.Pen }
 
-pub fn painter(move font: Option<Font>) -> Painter {
-    Painter { font: move font, path: svg.path_buf_new(64), outline: svg.path_buf_new(256), strokes: svg.stroke_scratch_new() }
-}
-
-struct Brush { canvas: svg.Canvas, raster: svg.RasterScratch, tf: svg.Transform }
-
-fn tint(color: u32, alpha: f64) -> u32 {
-    let a = alpha.clamp(0.0, 1.0)
-    let packed = (a * 255.0).round().to_u32() << 24
-    for shift in [0u32, 8, 16] {
-        packed = packed | ((((color >> shift) & 255).to_f64() * a).round().to_u32() << shift)
-    }
-    packed
-}
-
-fn Painter.fill(p: Painter, mut b: Brush, color: u32) {
-    svg.raster_fill_solid(mut b.canvas, p.path, b.tf, .NonZero, color, mut b.raster)
-}
-
-fn Painter.stroke(mut p: Painter, mut b: Brush, width: f64, color: u32) {
-    let style = svg.StrokeStyle { width: width, cap: .Butt, join: .Round, miter_limit: 4.0 }
-    svg.expand_stroke(p.path, style, 0.05, mut p.strokes, mut p.outline)
-    svg.raster_fill_solid(mut b.canvas, p.outline, b.tf, .NonZero, color, mut b.raster)
-}
+pub fn painter(move font: Option<hyprhand.drawing.Font>) -> Painter { Painter { font: move font, pen: hyprhand.drawing.pen() } }
 
 fn Cursor.caption(c: Cursor, now: i64) -> str {
     let text = ""
@@ -87,32 +59,10 @@ fn Cursor.caption(c: Cursor, now: i64) -> str {
     text
 }
 
-fn Font.width(f: Font, text: str) -> f64 {
-    let width = 0.0
-    for c in text.chars() { width += (f.advance(f.glyph(c.to_u64()) ?? 0) ?? 0.0) * TEXT_SIZE }
-    width
-}
-
 fn Painter.pill_size(p: Painter, c: Cursor, now: i64) -> (f64, f64) {
     let .Some(font) = p.font else { return (0.0, 0.0) }
-    let width = font.width(c.name) + font.width(c.caption(now))
+    let width = font.width(c.name, TEXT_SIZE) + font.width(c.caption(now), TEXT_SIZE)
     (width.ceil() + 2.0 * PAD_X, ((font.ascent - font.descent) * TEXT_SIZE).ceil() + 2.0 * PAD_Y)
-}
-
-fn Painter.write(mut p: Painter, mut b: Brush, text: str, x: f64, y: f64, color: u32) -> f64 {
-    let at = x
-    p.path.clear()
-    if p.font is .Some(font) {
-        let size = TEXT_SIZE / font.units
-        for c in text.chars() {
-            let glyph = font.glyph(c.to_u64()) ?? 0
-            let place = svg.Transform { a: size, b: 0.0, c: 0.0, d: -size, e: at, f: y }
-            font.outline(glyph, place, 0, mut p.path) catch { _ => {} }
-            at += (font.advance(glyph) ?? 0.0) * TEXT_SIZE
-        }
-    }
-    p.fill(mut b, color)
-    at
 }
 
 fn trace_pointer(mut path: svg.PathBuf) {
@@ -122,36 +72,36 @@ fn trace_pointer(mut path: svg.PathBuf) {
     path.close()
 }
 
-fn Painter.pill(mut p: Painter, mut b: Brush, c: Cursor, alpha: f64, now: i64) {
+fn Painter.pill(mut p: Painter, mut b: hyprhand.drawing.Brush, c: Cursor, alpha: f64, now: i64) {
     let (width, height) = p.pill_size(c, now)
     if width == 0.0 { return }
     for (spread, shadow) in [(4.0f64, 0.06f64), (2.0, 0.1)] {
         let radius = height / 2.0 + spread
-        svg.build_rect_path(mut p.path, PILL_X - spread, PILL_Y - spread + 2.0, width + 2.0 * spread, height + 2.0 * spread, radius, radius)
-        p.fill(mut b, tint(0, shadow * alpha))
+        svg.build_rect_path(mut p.pen.path, PILL_X - spread, PILL_Y - spread + 2.0, width + 2.0 * spread, height + 2.0 * spread, radius, radius)
+        p.pen.fill(mut b, hyprhand.drawing.tint(0, shadow * alpha))
     }
-    svg.build_rect_path(mut p.path, PILL_X, PILL_Y, width, height, height / 2.0, height / 2.0)
-    p.fill(mut b, tint(0x121214, 0.94 * alpha))
-    p.stroke(mut b, 1.0, tint(WHITE, 0.14 * alpha))
-    let ascent = match p.font { .Some(font) => font.ascent, .None => 0.0 }
-    let baseline = PILL_Y + PAD_Y + ascent * TEXT_SIZE
-    let end = p.write(mut b, c.name, PILL_X + PAD_X, baseline, tint(WHITE, alpha))
-    let _ = p.write(mut b, c.caption(now), end, baseline, tint(WHITE, 0.65 * alpha))
+    svg.build_rect_path(mut p.pen.path, PILL_X, PILL_Y, width, height, height / 2.0, height / 2.0)
+    p.pen.fill(mut b, hyprhand.drawing.tint(0x121214, 0.94 * alpha))
+    p.pen.stroke(mut b, 1.0, hyprhand.drawing.tint(WHITE, 0.14 * alpha))
+    let .Some(font) = p.font else { return }
+    let baseline = PILL_Y + PAD_Y + font.ascent * TEXT_SIZE
+    let end = p.pen.write(mut b, font, TEXT_SIZE, c.name, PILL_X + PAD_X, baseline, hyprhand.drawing.tint(WHITE, alpha))
+    let _ = p.pen.write(mut b, font, TEXT_SIZE, c.caption(now), end, baseline, hyprhand.drawing.tint(WHITE, 0.65 * alpha))
 }
 
-fn Painter.pointer(mut p: Painter, mut b: Brush, c: Cursor, v: View, now: i64) {
+fn Painter.pointer(mut p: Painter, mut b: hyprhand.drawing.Brush, c: Cursor, v: View, now: i64) {
     let alpha = c.opacity(now)
     if alpha <= 0.0 { return }
     let world = b.tf
     let x = ((c.x - v.x) * v.scale).round() / v.scale + v.x
     let y = ((c.y - v.y) * v.scale).round() / v.scale + v.y
     b.tf = svg.tf_mul(world, svg.tf_translate(x, y + 1.5))
-    trace_pointer(mut p.path)
-    for (width, shadow) in [(13.0f64, 0.05f64), (10.0, 0.08), (7.5, 0.12)] { p.stroke(mut b, width, tint(0, shadow * alpha)) }
+    trace_pointer(mut p.pen.path)
+    for (width, shadow) in [(13.0f64, 0.05f64), (10.0, 0.08), (7.5, 0.12)] { p.pen.stroke(mut b, width, hyprhand.drawing.tint(0, shadow * alpha)) }
     b.tf = svg.tf_mul(world, svg.tf_translate(x, y))
-    p.stroke(mut b, 6.5, tint(WHITE, alpha))
-    p.fill(mut b, tint(c.color, alpha))
-    p.stroke(mut b, 1.2, tint(c.color, alpha))
+    p.pen.stroke(mut b, 6.5, hyprhand.drawing.tint(WHITE, alpha))
+    p.pen.fill(mut b, hyprhand.drawing.tint(c.color, alpha))
+    p.pen.stroke(mut b, 1.2, hyprhand.drawing.tint(c.color, alpha))
     p.pill(mut b, c, alpha, now)
     b.tf = world
 }
@@ -171,26 +121,22 @@ pub fn Painter.areas(p: Painter, stage: Stage, v: View, now: i64) -> Vec<Area> {
 pub fn Painter.paint(mut p: Painter, stage: Stage, v: View, area: Area, now: i64) -> svg.Canvas fails { svg.Error } {
     let width = (area.x1 - area.x0).to_u64()
     let height = (area.y1 - area.y0).to_u64()
-    let b = Brush {
-        canvas: svg.canvas_try_new(width, height)?,
-        raster: svg.raster_scratch_new(width, height),
-        tf: svg.Transform {
-            a: v.scale, b: 0.0, c: 0.0, d: v.scale,
-            e: -v.x * v.scale - area.x0.to_f64(), f: -v.y * v.scale - area.y0.to_f64(),
-        },
-    }
+    let b = hyprhand.drawing.brush(width, height, svg.Transform {
+        a: v.scale, b: 0.0, c: 0.0, d: v.scale,
+        e: -v.x * v.scale - area.x0.to_f64(), f: -v.y * v.scale - area.y0.to_f64(),
+    })?
     for c in stage.cursors {
         for h in c.highlights {
             let fade = 1.0 - (((now - h.began).to_f64() / HIGHLIGHT.to_f64() - 0.6) / 0.4).max(0.0)
-            svg.build_rect_path(mut p.path, h.x, h.y, h.w, h.h, 6.0, 6.0)
-            p.fill(mut b, tint(c.color, 0.12 * fade))
-            p.stroke(mut b, 2.0, tint(c.color, 0.9 * fade))
+            svg.build_rect_path(mut p.pen.path, h.x, h.y, h.w, h.h, 6.0, 6.0)
+            p.pen.fill(mut b, hyprhand.drawing.tint(c.color, 0.12 * fade))
+            p.pen.stroke(mut b, 2.0, hyprhand.drawing.tint(c.color, 0.9 * fade))
         }
         for r in c.ripples {
             let progress = ((now - r.began).to_f64() / RIPPLE.to_f64()).clamp(0.0, 1.0)
             let radius = 6.0 + 26.0 * ease(progress)
-            svg.build_ellipse_path(mut p.path, r.x, r.y, radius, radius)
-            p.stroke(mut b, 3.0, tint(c.color, 0.75 * (1.0 - progress)))
+            svg.build_ellipse_path(mut p.pen.path, r.x, r.y, radius, radius)
+            p.pen.stroke(mut b, 3.0, hyprhand.drawing.tint(c.color, 0.75 * (1.0 - progress)))
         }
         p.pointer(mut b, c, v, now)
     }

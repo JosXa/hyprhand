@@ -1,0 +1,61 @@
+namespace hyprhand.agent
+
+const PALETTE: [str; 8] = ["#4299FF", "#FF5C8A", "#2BD9A0", "#FFB020", "#A66CFF", "#FF7A3D", "#3DD6F5", "#E8E84A"]
+
+pub struct Agent { name: str, color: str, state: str, cache: str, scratch: str }
+
+@derive(std.Json)
+struct Memory { window: Option<str> }
+
+pub fn color_of(name: str) -> str { PALETTE[(std.crypto.sha1(name)[0] % 8).to_u64()].clone() }
+
+pub fn slug_of(name: str) -> str {
+    let slug = ""
+    for c in name.chars() {
+        let code = c.to_u64()
+        let kept = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95 || code == 46 || code == 45
+        if kept { slug.push_char(c) } else { slug.push("_") }
+    }
+    slug
+}
+
+pub fn identify(chosen: Option<str>, state_dir: str) -> Agent needs { std.sys.Env } {
+    let name = chosen.clone() ?? std.sys.Env.var_non_empty("HYPRHAND_AGENT") ?? "agent"
+    let color = std.sys.Env.var_non_empty("HYPRHAND_COLOR") ?? color_of(name)
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "$home/.cache"
+    let scratch = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    Agent { name: name, color: color, state: "$state_dir/agents", cache: "$cache/hyprhand", scratch: scratch }
+}
+
+fn Agent.memory_path(a: Agent) -> str { "${a.state}/${slug_of(a.name)}.json" }
+
+fn Agent.observation_path(a: Agent) -> str { "${a.cache}/observations/${slug_of(a.name)}.json" }
+
+pub fn Agent.remember_window(a: Agent, address: str) needs { std.sys.Fs } fails { hyprhand.Problem } {
+    save(a.state, a.memory_path(), std.json.encode(Memory { window: .Some(address.clone()) }))?
+}
+
+pub fn Agent.remembered_window(a: Agent) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(a.memory_path()) catch { _ => return .None }
+    let memory = std.json.decode<Memory>(text) catch { _ => return .None }
+    memory.window
+}
+
+pub fn Agent.publish(a: Agent, observation: hyprhand.observation.Observation) needs { std.sys.Fs } fails { hyprhand.Problem } {
+    save("${a.cache}/observations", a.observation_path(), std.json.encode(observation))?
+}
+
+pub fn Agent.last_observation(a: Agent) -> Option<hyprhand.observation.Observation> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(a.observation_path()) catch { _ => return .None }
+    (try std.json.decode<hyprhand.observation.Observation>(text)).ok()
+}
+
+pub fn Agent.scratch_path(a: Agent, purpose: str, extension: str) -> str needs { std.sys.Clock, std.sys.Process } {
+    "${a.scratch}/hyprhand-${slug_of(a.name)}-$purpose-${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}$extension"
+}
+
+fn save(directory: str, path: str, text: str) needs { std.sys.Fs } fails { hyprhand.Problem } {
+    std.sys.Fs.make_dir_all(directory) catch { e => fail hyprhand.problem("Cannot create $directory: $e") }
+    std.sys.Fs.write_atomic(path, text) catch { e => fail hyprhand.problem("Cannot write $path: $e") }
+}

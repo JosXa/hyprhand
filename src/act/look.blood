@@ -1,0 +1,81 @@
+namespace hyprhand.act
+
+pub struct Look {
+    window: Option<str>
+    part: Option<str>
+    all: bool
+    screenshot: bool
+    annotated: bool
+    out: Option<str>
+    interactive_only: bool
+    publish: bool
+}
+
+pub fn a_glance() -> Look {
+    Look { window: .None, part: .None, all: false, screenshot: false, annotated: false, out: .None, interactive_only: false, publish: false }
+}
+
+pub fn window_named(needle: str, windows: Vec<hyprhand.hypr.Window>) -> hyprhand.hypr.Window fails { hyprhand.Problem } {
+    let .Some(window) = hyprhand.hypr.find_window(needle, windows)? else { fail hyprhand.hypr.no_window(needle) }
+    window
+}
+
+pub fn Me.aim(me: Me, reference: str, relative_to: Option<str>) -> hyprhand.target.Aim
+    needs { std.sys.Fs, hyprhand.hypr.Compositor }
+    fails { hyprhand.Problem }
+{
+    let wanted = hyprhand.target.parse_reference(reference)?
+    let windows = hyprhand.hypr.list_windows(true)?
+    match wanted {
+        .Element(id) => {
+            let .Some(seen) = me.agent.last_observation() else { fail hyprhand.target.unknown_element(id, me.agent.name) }
+            let .Some(element) = seen.element(id) else { fail hyprhand.target.unknown_element(id, me.agent.name) }
+            hyprhand.target.at_element(element, windows)
+        },
+        .Point { x, y } => {
+            let base: Option<hyprhand.hypr.Window> = if relative_to is .Some(needle) { .Some(window_named(needle, windows)?) } else { .None }
+            hyprhand.target.at_point(x, y, base, windows)
+        },
+        .Window(needle) => hyprhand.target.at_window(window_named(needle, windows)?),
+    }
+}
+
+pub fn Me.shoot(me: Me, box: hyprhand.Box, out: Option<str>, marks: Vec<hyprhand.capture.Mark>) -> hyprhand.observation.Shot
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, hyprhand.hypr.Compositor, hyprhand.capture.Camera }
+    fails { hyprhand.Problem }
+{
+    let png = hyprhand.capture.Camera.grab(box)?
+    if marks.len() > 0 {
+        let picture = hyprhand.capture.open_picture(png)?
+        hyprhand.capture.annotate(mut picture, box, marks, hyprhand.drawing.find_font())?
+        png = image.png_encode(picture) catch { e => fail hyprhand.problem("The screenshot could not be saved: $e") }
+    }
+    let path = if out is .Some(wanted) { wanted.clone() } else { me.agent.scratch_path("screen", ".png") }
+    std.sys.Fs.write(path, png) catch { e => fail hyprhand.problem("Cannot write $path: $e") }
+    hyprhand.observation.Shot { path: path, origin: [box.x, box.y], size: [box.w, box.h], scale: hyprhand.capture.output_scale(box, hyprhand.hypr.list_monitors()?) }
+}
+
+pub fn Me.observe(me: Me, look: Look) -> hyprhand.observation.Observation
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, hyprhand.hypr.Compositor, hyprhand.capture.Camera, hyprhand.a11y.Desktop }
+    fails { hyprhand.Problem }
+{
+    me.desk.settle_layout()
+    let windows = hyprhand.hypr.list_windows(look.all || look.window is .Some(_))?
+    let chosen: Option<hyprhand.hypr.Window> = if look.window is .Some(needle) { .Some(window_named(needle, windows)?) } else { .None }
+    let box: Option<hyprhand.Box> = if look.screenshot || look.annotated {
+        .Some(hyprhand.capture.choose_area(chosen, look.part, hyprhand.hypr.list_monitors()?)?)
+    } else { .None }
+    let shown: Vec<hyprhand.hypr.Window> = if chosen is .Some(w) { [w.clone()] } else { windows.clone() }
+    let read = [hyprhand.a11y.Window { id: w.id.clone(), pid: w.pid, title: w.title.clone(), bounds: w.bounds } for w in shown if w.visible || chosen is .Some(_)]
+    let tree = hyprhand.a11y.dump(read)
+    let elements = hyprhand.observation.numbered(tree.elements, look.interactive_only)
+    let millis = std.sys.Clock.wall().ns / 1_000_000
+    let shot: Option<hyprhand.observation.Shot> = .None
+    if box is .Some(area) { shot = .Some(me.shoot(area, look.out, if look.annotated { hyprhand.capture.marks_of(elements) } else { [] })?) }
+    let seen = hyprhand.observation.Observation {
+        agent: me.agent.name.clone(), taken_at: std.time.format_rfc3339(std.time.Timestamp { ns: millis * 1_000_000 }),
+        windows: shown, accessible_windows: tree.accessible_windows.clone(), truncated: tree.truncated, elements: elements, screenshot: shot,
+    }
+    if look.publish { me.agent.publish(seen)? }
+    seen
+}

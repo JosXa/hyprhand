@@ -88,7 +88,7 @@ pub fn Drag.at(path: Drag, gone: i64) -> (i64, i64) {
     (x.round().to_i64(), y.round().to_i64())
 }
 
-pub fn Desk.drag(d: Desk, path: Drag)
+pub fn Desk.drag(d: Desk, path: Drag, on_pressed: || -> () from { on_pressed })
     needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
@@ -99,6 +99,7 @@ pub fn Desk.drag(d: Desk, path: Drag)
     let held = Held.Buttons { codes: [path.button.code()] }
     Hands.send(.Down { held: held.clone() })?
     pause(80)
+    on_pressed()
     let began = std.sys.Clock.now().to_i64()
     loop {
         pause(8)
