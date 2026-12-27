@@ -22,13 +22,15 @@ hyprhand is [houseplant software](https://www.hannahilea.com/blog/houseplant-pro
 
 ```bash
 git clone https://github.com/JosXa/hyprhand.git ~/hyprhand
-ln -s ~/hyprhand/bin/hyprhand.js ~/.local/bin/hyprhand
+cd ~/hyprhand
+blood build --release -o bin/hyprhand
+ln -s ~/hyprhand/bin/hyprhand ~/.local/bin/hyprhand
 ```
 
-It runs on Node.js with a few Python helpers. On Arch:
+It is written in [Blood](https://github.com/anomalyco/blood), a young language that still changes, and builds into one binary. Install Blood first; it needs Clang 16 or newer. The binary runs a few desktop tools. On Arch:
 
 ```bash
-sudo pacman -S nodejs grim ydotool wtype wf-recorder python-atspi at-spi2-core python-gobject gtk-layer-shell python-pillow
+sudo pacman -S clang grim ydotool wtype wf-recorder at-spi2-core
 systemctl --user enable --now ydotool
 ```
 
@@ -61,6 +63,15 @@ The skill teaches the agent the rest. If you want to look yourself, run `hyprhan
 
 - Electron apps such as Discord, Slack and VS Code hide their accessibility tree unless started with `--force-renderer-accessibility`. Without it, hyprhand finds things on screenshots, which works but takes longer.
 - hyprhand finds the Hyprland session by itself, so it also works from services, SSH and agent harnesses that have no desktop environment.
+
+## Working on it
+
+```bash
+blood check
+blood test
+```
+
+The tests need no desktop. They run against a fake compositor, clock, file system and keyboard, and the trickier parts are checked against small models: the cursor overlay's start, exit and hiding, and what happens to your pointer settings when hyprhand is killed halfway through a drag.
 
 ## Credits
 
