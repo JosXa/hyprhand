@@ -157,7 +157,7 @@ test "a confirmed hide means no cursor on screen, and no buffer in use is writte
 
 fn proof(m: Theatre) -> verify.Proof<Deed> { verify.spec<Theatre, Scene, Deed>(m).try_explore(.{ name: "overlay" }).verdict }
 
-fn progress(m: Theatre) -> verify.Proof<Deed> {
+fn progress(m: Theatre) -> verify.Proof<Deed> needs { std.test.Asserts } {
     let spec = verify.spec<Theatre, Scene, Deed>(m)
     spec.try_liveness(spec.explore(.{ name: "overlay" }), .{ name: "overlay" })
 }

@@ -1,0 +1,165 @@
+namespace hyprhand.cursors
+
+@derive(Eq, Hash, Copy, Show)
+enum Server { Absent, Starting, Locked, Serving, Unlinked }
+
+@derive(Eq, Hash, Copy, Show)
+enum Caller { Idle, Looking, Waiting { server: u64 }, Served }
+
+@derive(Eq, Hash, Copy, Show)
+struct Lives { servers: [Server; 2], lock: Option<u64>, path: Option<u64>, caller: Caller, mishaps: u8 }
+
+@derive(Eq, Hash, Copy, Show)
+enum Moment { Rest, Ask, Look, Start(u64), Lock(u64), GiveUp(u64), Listen(u64), Answer(u64), Unlink(u64), Unlock(u64), Crash(u64) }
+
+@derive(Copy)
+struct Lifecycle { without_lock: bool, unlinks_late: bool, never_retries: bool, trusts_path: bool }
+
+fn careful() -> Lifecycle { Lifecycle { without_lock: false, unlinks_late: false, never_retries: false, trusts_path: false } }
+
+fn Lives.end(mut s: Lives, i: u64) {
+    s.servers[i] = .Absent
+    if s.lock == .Some(i) { s.lock = .None }
+}
+
+fn Lives.hang_up(mut s: Lives, i: u64, retries: bool) {
+    if s.caller == (Caller.Waiting { server: i }) { s.caller = if retries { Caller.Looking } else { Caller.Idle } }
+}
+
+fn Lives.is_listening(s: Lives, i: u64) -> bool { s.servers[i] == .Serving }
+
+impl verify.Model<Lives, Moment> for Lifecycle {
+    fn init(m: Self, mut out: Vec<Lives>) { out.push(Lives { servers: [.Absent, .Absent], lock: .None, path: .None, caller: .Idle, mishaps: 0 }) }
+
+    fn actions(m: Self, s: Lives, mut out: Vec<Moment>) {
+        out.push(.Rest)
+        out.push(.Ask)
+        out.push(.Look)
+        for i in 0..2 { for moment in [Moment.Start(i), .Lock(i), .GiveUp(i), .Listen(i), .Answer(i), .Unlink(i), .Unlock(i), .Crash(i)] { out.push(moment) } }
+    }
+
+    fn step(m: Self, s: Lives, moment: Moment) -> Option<Lives> {
+        let n = s
+        match moment {
+            .Rest => {},
+            .Ask => {
+                if s.caller == .Looking || s.caller is .Waiting { .. } { return .None }
+                n.caller = .Looking
+            }
+            .Look => {
+                let .Some(i) = s.path else { return .None }
+                if s.caller != .Looking || !s.is_listening(i) { return .None }
+                n.caller = .Waiting { server: i }
+            }
+            .Start(i) => {
+                let reachable = if s.path is .Some(p) { m.trusts_path || s.is_listening(p) } else { false }
+                if s.caller != .Looking || reachable || s.servers[i] != .Absent { return .None }
+                n.servers[i] = .Starting
+            }
+            .Lock(i) => {
+                if s.servers[i] != .Starting || (!m.without_lock && s.lock is .Some(_)) { return .None }
+                n.servers[i] = .Locked
+                n.lock = .Some(i)
+            }
+            .GiveUp(i) => {
+                if s.servers[i] != .Starting || s.lock is .None { return .None }
+                n.end(i)
+            }
+            .Listen(i) => {
+                if s.servers[i] != .Locked { return .None }
+                n.servers[i] = .Serving
+                n.path = .Some(i)
+            }
+            .Answer(i) => {
+                if s.caller != (Caller.Waiting { server: i }) || !s.is_listening(i) { return .None }
+                n.caller = .Served
+            }
+            .Unlink(i) => {
+                if !s.is_listening(i) || s.mishaps == 2 { return .None }
+                n.mishaps += 1
+                n.servers[i] = .Unlinked
+                n.hang_up(i, !m.never_retries)
+                if m.unlinks_late { n.lock = .None } else { n.path = .None }
+            }
+            .Unlock(i) => {
+                if s.servers[i] != .Unlinked { return .None }
+                if m.unlinks_late { n.path = .None }
+                n.end(i)
+            }
+            .Crash(i) => {
+                if s.servers[i] == .Absent || s.mishaps == 2 { return .None }
+                n.mishaps += 1
+                n.hang_up(i, !m.never_retries)
+                n.end(i)
+            }
+        }
+        .Some(n)
+    }
+
+    fn check(m: Self, s: Lives, mut broken: Vec<verify.FailureId>) {
+        if s.is_listening(0) && s.is_listening(1) { broken.push(verify.FailureId.invariant("daemon", .Custom("two_overlays"))) }
+        for i in 0..2 { if s.is_listening(i) && s.path != .Some(i) { broken.push(verify.FailureId.invariant("daemon", .Custom("unreachable"))) } }
+    }
+}
+
+@derive(Eq, Ord, Hash, Copy)
+enum Outcome { Wanted, Settled }
+
+@derive(Eq, Ord, Hash, Copy)
+enum Drive { Look, Start(u64), Lock(u64), Listen(u64), Answer(u64), Unlock(u64) }
+
+impl verify.Temporal<Lives, Moment, Outcome, Drive> for Lifecycle {
+    fn law(m: Self, moment: Moment) -> Option<Drive> {
+        match moment {
+            .Look => .Some(.Look),
+            .Start(i) => .Some(.Start(i)),
+            .Lock(i) => .Some(.Lock(i)),
+            .Listen(i) => .Some(.Listen(i)),
+            .Answer(i) => .Some(.Answer(i)),
+            .Unlock(i) => .Some(.Unlock(i)),
+            _ => .None,
+        }
+    }
+    fn law_bit(m: Self, law: Drive) -> u8 {
+        match law {
+            .Look => 0,
+            .Start(i) => 1 + i.to_u8(),
+            .Lock(i) => 3 + i.to_u8(),
+            .Listen(i) => 5 + i.to_u8(),
+            .Answer(i) => 7 + i.to_u8(),
+            .Unlock(i) => 9 + i.to_u8(),
+        }
+    }
+    fn holds(m: Self, p: Outcome, s: Lives) -> bool {
+        match p {
+            .Wanted => s.caller == .Looking,
+            .Settled => s.caller == .Served,
+        }
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<Outcome>>, mut fair: Vec<verify.Fairness<Drive>>) {
+        props.push(.LeadsTo { trigger: .Wanted, response: .Settled })
+        fair.push(.Weak { law: .Look })
+        for i in 0..2 { for law in [Drive.Start(i), .Lock(i), .Listen(i), .Answer(i), .Unlock(i)] { fair.push(.Weak { law: law }) } }
+    }
+}
+
+fn safety(m: Lifecycle) -> verify.Proof<Moment> { verify.spec<Lifecycle, Lives, Moment>(m).try_explore(.{ name: "lifecycle" }).verdict }
+
+fn service(m: Lifecycle) -> verify.Proof<Moment> needs { std.test.Asserts } {
+    let spec = verify.spec<Lifecycle, Lives, Moment>(m)
+    spec.try_liveness(spec.explore(.{ name: "lifecycle" }), .{ name: "lifecycle" })
+}
+
+test "one overlay serves at a time, and a request gets through crashes and shutdowns" {
+    safety(careful()).assert_proved()
+    service(careful()).assert_proved()
+}
+
+test "each safeguard of the overlay's start and exit is needed" {
+    verify.assert_all_break([
+        verify.breaks("no lock", safety(Lifecycle { without_lock: true, ..careful() }), op: .Some("daemon"), kind: .Some(.Custom("two_overlays"))),
+        verify.breaks("unlink after unlocking", safety(Lifecycle { unlinks_late: true, ..careful() }), op: .Some("daemon"), kind: .Some(.Custom("unreachable"))),
+        verify.breaks("give up when the overlay hangs up", service(Lifecycle { never_retries: true, ..careful() }), kind: .Some(.Liveness)),
+        verify.breaks("take a socket file for a running overlay", service(Lifecycle { trusts_path: true, ..careful() }), kind: .Some(.Liveness)),
+    ])
+}

@@ -1,0 +1,91 @@
+namespace hyprhand.cursors
+
+const RETRY: i64 = 50_000_000
+const RELAUNCH: i64 = 1_500_000_000
+
+pub enum OverlayError { Unavailable(str), Silent }
+
+pub fn OverlayError.message(e: OverlayError) -> str {
+    match e {
+        .Unavailable(why) => "the cursor overlay did not start: $why",
+        .Silent => "the cursor overlay did not answer in time",
+    }
+}
+
+pub fn order(op: str) -> Message {
+    Message { op: op.clone(), agent: .None, color: .None, label: .None, from: .None, to: .None, bounds: .None, seconds: .None, travel_ms: .None, straight: .None }
+}
+
+fn converse(fd: std.os.Fd, message: Message, deadline: i64) -> Option<Reply>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { OverlayError }
+{
+    std.sys.Net.send(fd, "${std.json.encode(message)}\n") catch { _ => return .None }
+    let inbox = std.bytes.Bytes.new()
+    loop {
+        let ready = hyprhand.net.wait_readable(fd, deadline) catch { _ => return .None }
+        if !ready { fail .Silent }
+        let count = std.sys.Net.recv_upto(fd, mut inbox, 4096) catch { _ => return .None }
+        if count == 0 { return .None }
+        let text = std.text.from_utf8_lossy(std.bytes.Bytes.view_of(inbox))
+        if text.ends_with("\n") { return (try std.json.decode<Reply>(text)).ok() }
+    }
+}
+
+pub fn ask_running(directory: str, message: Message, patience: i64) -> Option<Reply>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { OverlayError }
+{
+    let fd = std.sys.Unix.connect(socket_path(directory)) catch { _ => return .None }
+    defer { hang_up(move fd) }
+    converse(fd, message, std.sys.Clock.now().to_i64() + patience)?
+}
+
+fn launch(directory: str, display: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let program = std.sys.Process.self_path()?
+    let child = std.sys.spawn_io(
+        std.sys.Command { args: ["overlay", directory.clone(), display.clone()], ..std.sys.command(program) },
+        std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true },
+    )?
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(refused) => {
+            let std.sys.IoDetachError { child: attached, error: _ } = move refused
+            std.sys.IoChild.abort(move attached)
+        },
+    }
+}
+
+pub fn ask(directory: str, display: str, message: Message, patience: i64) -> Reply
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process }
+    fails { OverlayError }
+{
+    let deadline = std.sys.Clock.now().to_i64() + patience
+    let launch_at = std.sys.Clock.now().to_i64()
+    loop {
+        let now = std.sys.Clock.now().to_i64()
+        if now >= deadline { fail .Unavailable("nothing listens on ${socket_path(directory)}") }
+        if ask_running(directory, message, deadline - now)? is .Some(reply) { return reply }
+        if now >= launch_at {
+            launch(directory, display) catch { e => fail .Unavailable("$e") }
+            launch_at = now + RELAUNCH
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: RETRY })
+    }
+}
+
+pub linear struct Curtain { fd: std.os.Fd, pub confirmed: bool }
+
+pub fn draw_curtain(directory: str) -> Option<Curtain>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let fd = std.sys.Unix.connect(socket_path(directory)) catch { _ => return .None }
+    let reply = (try converse(fd, order("hide"), std.sys.Clock.now().to_i64() + 2 * SECOND)).ok()
+    let confirmed = if reply is .Some(.Some(r)) { r.ok } else { false }
+    .Some(Curtain { fd: move fd, confirmed: confirmed })
+}
+
+pub fn Curtain.open(move curtain: Curtain) needs { std.sys.Net } {
+    let Curtain { fd, confirmed: _ } = move curtain
+    hang_up(move fd)
+}

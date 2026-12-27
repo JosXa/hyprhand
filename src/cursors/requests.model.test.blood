@@ -1,0 +1,120 @@
+namespace hyprhand.cursors
+
+const NOBODY: u64 = 2
+
+@derive(Eq, Hash, Copy, Show)
+struct Trips { ticket: [u64; 2], unanswered: [u64; 2] }
+
+@derive(Eq, Hash, Copy, Show)
+enum Order { Travel { agent: u64, client: u64 }, Stay { agent: u64, client: u64 }, Type { agent: u64, client: u64 }, Glance, Arrive, Forget { agent: u64 } }
+
+@derive(Copy)
+struct Requests { drops_replaced: bool }
+
+fn Trips.finish(mut s: Trips, agent: u64) {
+    let client = s.ticket[agent]
+    if client == NOBODY { return }
+    s.unanswered[client] -= 1
+    s.ticket[agent] = NOBODY
+}
+
+impl verify.Model<Trips, Order> for Requests {
+    fn init(m: Self, mut out: Vec<Trips>) { out.push(Trips { ticket: [NOBODY, NOBODY], unanswered: [0, 0] }) }
+
+    fn actions(m: Self, s: Trips, mut out: Vec<Order>) {
+        for agent in 0..2 {
+            for client in 0..2 {
+                out.push(.Travel { agent: agent, client: client })
+                out.push(.Stay { agent: agent, client: client })
+                out.push(.Type { agent: agent, client: client })
+            }
+            out.push(.Forget { agent: agent })
+        }
+        out.push(.Glance)
+        out.push(.Arrive)
+    }
+
+    fn step(m: Self, s: Trips, order: Order) -> Option<Trips> {
+        let n = s
+        match order {
+            .Travel { agent, client } => {
+                if m.drops_replaced { n.ticket[agent] = NOBODY } else { n.finish(agent) }
+                n.ticket[agent] = client
+                n.unanswered[client] += 1
+            }
+            .Stay { agent, .. } => n.finish(agent),
+            .Type { .. } | .Glance => {},
+            .Arrive => for agent in 0..2 { n.finish(agent) },
+            .Forget { agent } => n.finish(agent),
+        }
+        .Some(n)
+    }
+
+    fn check(m: Self, s: Trips, mut broken: Vec<verify.FailureId>) {
+        for client in 0..2 {
+            let running = [t for t in s.ticket if t == client].len()
+            if s.unanswered[client] != running { broken.push(verify.FailureId.invariant("request", .Custom("never_answered"))) }
+        }
+    }
+}
+
+impl verify.Named<Order> for Requests { fn action_name(m: Self, order: Order) -> str { "$order" } }
+
+struct RealStage { stage: Stage, now: i64, unanswered: [u64; 2] }
+
+fn agent_name(agent: u64) -> str { if agent == 0 { "Ada" } else { "Grace" } }
+
+fn RealStage.ask(mut r: RealStage, op: str, agent: u64, client: u64, distance: Option<f64>) -> Vec<Answer> {
+    let name = agent_name(agent)
+    let x = 0.0f64
+    for c in r.stage.cursors { if c.name == name { x = c.x } }
+    let to: Option<Vec<f64>> = if distance is .Some(d) { .Some([x + d, 0.0]) } else { .None }
+    r.unanswered[client] += 1
+    r.stage.show(Message {
+        op: op.clone(), agent: .Some(name), color: .None, label: .None, from: .Some([0.0, 0.0]), to: to,
+        bounds: .None, seconds: .None, travel_ms: .None, straight: .Some(true),
+    }, client, r.now)
+}
+
+impl verify.Sut<Trips, Order> for RealStage {
+    fn reset(mut sut: Self) { sut = RealStage { stage: stage(), now: 0, unanswered: [0, 0] } }
+
+    fn apply(mut sut: Self, order: Order) fails { verify.Refused } {
+        let answers = match order {
+            .Travel { agent, client } => sut.ask("click", agent, client, .Some(500.0)),
+            .Stay { agent, client } => sut.ask("move", agent, client, .Some(0.0)),
+            .Type { agent, client } => sut.ask("type", agent, client, .None),
+            .Glance => sut.stage.step(sut.now),
+            .Arrive => {
+                sut.now += SECOND
+                sut.stage.step(sut.now)
+            }
+            .Forget { agent } => sut.stage.forget(agent_name(agent)),
+        }
+        for a in answers { sut.unanswered[a.ticket] -= 1 }
+    }
+
+    fn observe(sut: Self) -> Trips {
+        let seen = Trips { ticket: [NOBODY, NOBODY], unanswered: sut.unanswered }
+        for c in sut.stage.cursors {
+            let agent: u64 = if c.name == "Ada" { 0 } else { 1 }
+            if c.travel is .Some(t) { seen.ticket[agent] = t.ticket }
+        }
+        seen
+    }
+}
+
+test "every cursor request is answered exactly once, in the model and in the real stage" {
+    let spec = verify.spec<Requests, Trips, Order>(Requests { drops_replaced: false })
+    let space = spec.explore(.{ name: "requests" })
+    assert space.states_len() == 9
+    let real = RealStage { stage: stage(), now: 0, unanswered: [0, 0] }
+    spec.conform(space, mut real, .{})
+}
+
+test "forgetting to answer a replaced trip is noticed" {
+    let spec = verify.spec<Requests, Trips, Order>(Requests { drops_replaced: true })
+    verify.assert_all_break([
+        verify.breaks("replaced trip", spec.try_explore(.{ name: "requests" }).verdict, op: .Some("request"), kind: .Some(.Custom("never_answered"))),
+    ])
+}
