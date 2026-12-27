@@ -55,7 +55,7 @@ fn Desk.give_back(d: Desk, before: Before) needs { std.sys.Fs, std.sys.Clock, hy
 }
 
 pub fn Desk.with_real_input(d: Desk, grip: Grip, action: || -> Result<(), hyprhand.Problem> from { action })
-    needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Tools }
+    needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
     d.with_input() {
@@ -67,114 +67,82 @@ pub fn Desk.with_real_input(d: Desk, grip: Grip, action: || -> Result<(), hyprha
     }?
 }
 
-pub fn button_code(button: str) -> u64 fails { hyprhand.Problem } {
-    match button {
-        "left" => 0,
-        "right" => 1,
-        "middle" => 2,
-        "back" => 6,
-        "forward" => 5,
-        _ => fail hyprhand.problem("Unknown button \"$button\". Use left, right, middle, back, forward"),
-    }
-}
-
-pub fn Desk.click(d: Desk, x: i64, y: i64, button: str, count: u64)
-    needs { std.sys.Clock, hyprhand.hypr.Compositor, Tools }
+pub fn Desk.click(d: Desk, x: i64, y: i64, button: Button, count: u64)
+    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
-    let code = button_code(button)?
     hyprhand.hypr.assert_focus_available()?
     hyprhand.hypr.move_pointer(x, y)?
     pause(35)
-    if !d.nested { return Tools.run("ydotool", ["click", "-r", "$count", "-D", "60", hex(0xc0 | code)])? }
-    for i in 0..count {
-        if i > 0 { pause(60) }
-        Tools.run("wlrctl", ["pointer", "click", button.clone()])?
-    }
+    Hands.send(.Click { button: button, count: count })?
 }
 
-pub struct Drag { from_x: i64, from_y: i64, to_x: i64, to_y: i64, button: str, millis: i64 }
+pub struct Drag { from_x: i64, from_y: i64, to_x: i64, to_y: i64, button: Button, millis: i64 }
+
+fn Drag.length(path: Drag) -> i64 { std.num.max(path.millis, 1) * 1_000_000 }
+
+pub fn Drag.at(path: Drag, gone: i64) -> (i64, i64) {
+    let t = std.num.min(gone, path.length()).to_f64() / path.length().to_f64()
+    let x = path.from_x.to_f64() + (path.to_x - path.from_x).to_f64() * t
+    let y = path.from_y.to_f64() + (path.to_y - path.from_y).to_f64() * t
+    (x.round().to_i64(), y.round().to_i64())
+}
 
 pub fn Desk.drag(d: Desk, path: Drag)
-    needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Tools }
+    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
     if d.nested { fail hyprhand.problem("drag is unavailable in a nested Hyprland session: wlrctl cannot hold a button down") }
-    let code = button_code(path.button)?
     hyprhand.hypr.assert_focus_available()?
     hyprhand.hypr.move_pointer(path.from_x, path.from_y)?
     pause(50)
-    d.press_button(code)?
+    let held = Held.Buttons { codes: [path.button.code()] }
+    Hands.send(.Down { held: held.clone() })?
     pause(80)
-    let length = std.num.max(path.millis, 1) * 1_000_000
     let began = std.sys.Clock.now().to_i64()
     loop {
         pause(8)
-        let gone = std.num.min(std.sys.Clock.now().to_i64() - began, length)
-        let t = gone.to_f64() / length.to_f64()
-        let x = path.from_x.to_f64() + (path.to_x - path.from_x).to_f64() * t
-        let y = path.from_y.to_f64() + (path.to_y - path.from_y).to_f64() * t
-        hyprhand.hypr.move_pointer(x.round().to_i64(), y.round().to_i64())?
-        if gone == length { break }
+        let gone = std.sys.Clock.now().to_i64() - began
+        let (x, y) = path.at(gone)
+        hyprhand.hypr.move_pointer(x, y)?
+        if gone >= path.length() { break }
     }
     pause(80)
-    d.release_button(code)?
+    Hands.send(.Up { held: held })?
 }
 
-pub fn Desk.scroll(d: Desk, x: i64, y: i64, direction: str, amount: u64)
-    needs { std.sys.Clock, hyprhand.hypr.Compositor, Tools }
+pub fn scroll(x: i64, y: i64, notch: Notch, amount: u64)
+    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
-    let (across, along): (i64, i64) = match direction {
-        "up" => (0, 1),
-        "down" => (0, -1),
-        "left" => (1, 0),
-        "right" => (-1, 0),
-        _ => fail hyprhand.problem("Scroll direction must be up, down, left, or right"),
-    }
     hyprhand.hypr.move_pointer(x, y)?
     pause(30)
     for _ in 0..amount {
-        if d.nested { Tools.run("wlrctl", ["pointer", "scroll", "${-15 * along}", "${-15 * across}"])? }
-        else { Tools.run("ydotool", ["mousemove", "--wheel", "-x", "$across", "-y", "$along"])? }
+        Hands.send(.Wheel { notch: notch })?
         pause(20)
     }
 }
 
-pub fn press_keys(combos: Vec<str>, window: Option<str>) needs { hyprhand.hypr.Compositor, Tools } fails { hyprhand.Problem } {
-    let args: Vec<str> = []
-    for text in combos {
-        let combo = parse_combo(text)?
-        for m in combo.modifiers { args.push("-M"); args.push(m.clone()) }
-        args.push("-k")
-        args.push(combo.keysym.clone())
-        for i in 0..combo.modifiers.len() { args.push("-m"); args.push(combo.modifiers[combo.modifiers.len() - 1 - i].clone()) }
-    }
+pub fn press_keys(combos: Vec<Combo>, window: Option<str>) needs { hyprhand.hypr.Compositor, Hands } fails { hyprhand.Problem } {
     assert_focus(window)?
-    Tools.run("wtype", args)?
+    Hands.send(.Combos { combos: combos.clone() })?
 }
 
-pub fn Desk.press_physical_keys(d: Desk, combos: Vec<str>, window: Option<str>, hold_millis: i64)
-    needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Tools }
+pub fn Desk.press_physical_keys(d: Desk, chords: Vec<Vec<u64>>, window: Option<str>, hold_millis: i64)
+    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
     if d.nested { fail hyprhand.problem("physical keys are unavailable in a nested Hyprland session") }
-    let chords: Vec<Vec<u64>> = []
-    for text in combos {
-        let combo = parse_combo(text)?
-        let codes = [modifier_code(m) for m in combo.modifiers]
-        codes.push(key_code(combo.keysym)?)
-        chords.push(codes)
-    }
     for codes in chords {
         assert_focus(window)?
-        d.press_chord(codes)?
+        let held = Held.Keys { codes: codes.clone() }
+        Hands.send(.Down { held: held.clone() })?
         pause(hold_millis)
-        d.release_chord()?
+        Hands.send(.Up { held: held })?
         pause(40)
     }
 }
 
-pub fn type_text(text: str, window: Option<str>) needs { Tools } fails { hyprhand.Problem } {
-    if text.len() > 0 { Tools.type_text(text, window)? }
+pub fn type_text(text: str, window: Option<str>) needs { Hands } fails { hyprhand.Problem } {
+    if text.len() > 0 { Hands.type_text(text, window)? }
 }

@@ -10,6 +10,13 @@ fn run_tool(program: str, args: Vec<str>, environment: Vec<str>) needs { std.sys
     if output.status != .Code(0) { fail hyprhand.problem("$program failed: ${std.text.trim(output.stderr)}") }
 }
 
+fn send_live(lines: Vec<CommandLine>, environment: Vec<str>) needs { std.sys.Process, std.sys.Clock } fails { hyprhand.Problem } {
+    for i in 0..lines.len() {
+        if i > 0 { pause(60) }
+        run_tool(lines[i].program, lines[i].args, environment)?
+    }
+}
+
 pub fn focus_changes(mut received: std.bytes.Bytes) -> Vec<Option<str>> {
     let text = std.text.from_utf8_lossy(std.bytes.Bytes.view_of(received))
     let lines = std.text.split(text, "\n")
@@ -72,10 +79,10 @@ fn type_watched(events: std.os.Fd, text: str, window: str, environment: Vec<str>
     if output.status != .Code(0) { fail hyprhand.problem("wtype failed: ${std.text.trim(output.stderr)}") }
 }
 
-pub layer Tools.Live(environment: Vec<str>, event_socket: str): Tools
+pub layer Hands.Live(environment: Vec<str>, event_socket: str, nested: bool): Hands
     needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
 {
-    fn run(program: str, args: Vec<str>) fails { hyprhand.Problem } { run_tool(program, args, environment)? }
+    fn send(stroke: Stroke) fails { hyprhand.Problem } { send_live(command_lines(stroke, nested), environment)? }
     fn type_text(text: str, window: Option<str>) fails { hyprhand.Problem } { type_live(text, window, environment, event_socket)? }
 }
 

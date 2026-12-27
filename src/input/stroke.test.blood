@@ -1,0 +1,37 @@
+namespace hyprhand.input
+
+fn shown(stroke: Stroke, nested: bool) -> Vec<str> { ["${l.program} ${std.text.join(l.args, " ")}" for l in command_lines(stroke, nested)] }
+
+test "each stroke becomes the commands the desktop tools expect" {
+    assert shown(.Click { button: .Left, count: 2 }, false) == ["ydotool click -r 2 -D 60 0xc0"]
+    assert shown(.Click { button: .Back, count: 1 }, false) == ["ydotool click -r 1 -D 60 0xc6"]
+    assert shown(.Down { held: .Buttons { codes: [1] } }, false) == ["ydotool click 0x41"]
+    assert shown(.Up { held: .Buttons { codes: [1, 5] } }, false) == ["ydotool click 0x81 0x85"]
+    assert shown(.Down { held: .Keys { codes: [29, 42, 46] } }, false) == ["ydotool key 29:1 42:1 46:1"]
+    assert shown(.Up { held: .Keys { codes: [29, 42, 46] } }, false) == ["ydotool key 46:0 42:0 29:0"]
+    assert shown(.Wheel { notch: parse_direction("up")? }, false) == ["ydotool mousemove --wheel -x 0 -y 1"]
+    assert shown(.Wheel { notch: parse_direction("right")? }, false) == ["ydotool mousemove --wheel -x -1 -y 0"]
+    assert shown(.Combos { combos: [parse_combo("ctrl+shift+t")?, parse_combo("enter")?] }, false) == ["wtype -M ctrl -M shift -k t -m shift -m ctrl -k Return"]
+}
+
+test "a nested session clicks and scrolls through the compositor" {
+    assert shown(.Click { button: .Middle, count: 2 }, true) == ["wlrctl pointer click middle", "wlrctl pointer click middle"]
+    assert shown(.Wheel { notch: parse_direction("down")? }, true) == ["wlrctl pointer scroll 15 0"]
+    assert shown(.Wheel { notch: parse_direction("left")? }, true) == ["wlrctl pointer scroll 0 -15"]
+}
+
+test "names that mean nothing are refused before any input" {
+    assert (try parse_button("thumb")) is .Err(_)
+    assert (try parse_direction("sideways")) is .Err(_)
+    assert (try parse_chords(["ctrl+c", "ctrl+XF86AudioPlay"])) is .Err(_)
+    assert parse_chords(["ctrl+shift+c"])? == [[29, 42, 46]]
+}
+
+test "a drag moves in a straight line and ends on its target" {
+    let path = Drag { from_x: 10, from_y: 100, to_x: 110, to_y: 0, button: .Left, millis: 100 }
+    assert path.at(0) == (10, 100)
+    assert path.at(25_000_000) == (35, 75)
+    assert path.at(100_000_000) == (110, 0)
+    assert path.at(900_000_000) == (110, 0)
+    assert Drag { millis: 0, ..path }.at(1_000_000) == (110, 0)
+}

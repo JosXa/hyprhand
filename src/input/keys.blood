@@ -1,5 +1,6 @@
 namespace hyprhand.input
 
+@derive(Eq)
 pub struct Combo { modifiers: Vec<str>, keysym: str }
 
 fn key_alias(name: str) -> Option<str> {
@@ -82,4 +83,20 @@ pub fn key_code(keysym: str) -> u64 fails { hyprhand.Problem } {
         for (row, first) in rows { if (try std.text.find(row, std.text.lower(keysym))) is .Ok(index) { return first + index } }
     }
     fail hyprhand.problem("Key \"$keysym\" has no physical key code; physical keys cover letters, digits, F1-F12, navigation keys and common punctuation")
+}
+
+pub fn parse_combos(texts: Vec<str>) -> Vec<Combo> fails { hyprhand.Problem } {
+    let combos: Vec<Combo> = []
+    for text in texts { combos.push(parse_combo(text)?) }
+    combos
+}
+
+pub fn parse_chords(texts: Vec<str>) -> Vec<Vec<u64>> fails { hyprhand.Problem } {
+    let chords: Vec<Vec<u64>> = []
+    for combo in parse_combos(texts)? {
+        let codes = [modifier_code(m) for m in combo.modifiers]
+        codes.push(key_code(combo.keysym)?)
+        chords.push(codes)
+    }
+    chords
 }

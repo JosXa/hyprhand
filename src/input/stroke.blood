@@ -1,0 +1,98 @@
+namespace hyprhand.input
+
+@derive(Copy, Eq)
+pub enum Button { Left, Right, Middle, Back, Forward }
+
+fn Button.code(b: Button) -> u64 { match b { .Left => 0, .Right => 1, .Middle => 2, .Forward => 5, .Back => 6 } }
+
+fn Button.name(b: Button) -> str { match b { .Left => "left", .Right => "right", .Middle => "middle", .Forward => "forward", .Back => "back" } }
+
+pub fn parse_button(text: str) -> Button fails { hyprhand.Problem } {
+    match text {
+        "left" => .Left,
+        "right" => .Right,
+        "middle" => .Middle,
+        "back" => .Back,
+        "forward" => .Forward,
+        _ => fail hyprhand.problem("Unknown button \"$text\". Use left, right, middle, back, forward"),
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Notch { across: i64, along: i64 }
+
+pub fn parse_direction(text: str) -> Notch fails { hyprhand.Problem } {
+    match text {
+        "up" => Notch { across: 0, along: 1 },
+        "down" => Notch { across: 0, along: -1 },
+        "left" => Notch { across: 1, along: 0 },
+        "right" => Notch { across: -1, along: 0 },
+        _ => fail hyprhand.problem("Scroll direction must be up, down, left, or right"),
+    }
+}
+
+@derive(Eq)
+pub enum Held { Buttons { codes: Vec<u64> }, Keys { codes: Vec<u64> } }
+
+@derive(Eq)
+pub enum Stroke {
+    Click { button: Button, count: u64 }
+    Down { held: Held }
+    Up { held: Held }
+    Wheel { notch: Notch }
+    Combos { combos: Vec<Combo> }
+}
+
+@derive(Eq)
+pub struct CommandLine { program: str, args: Vec<str> }
+
+fn hex(value: u64) -> str { "0x${std.text.fmt_hex_u64(value, 2)}" }
+
+fn ydotool(args: Vec<str>) -> CommandLine { CommandLine { program: "ydotool", args: args.clone() } }
+
+fn wlrctl(args: Vec<str>) -> CommandLine { CommandLine { program: "wlrctl", args: args.clone() } }
+
+fn reversed<T: std.Clone>(items: Vec<T>) -> Vec<T> { [items[items.len() - 1 - i].clone() for i in 0..items.len()] }
+
+fn held_words(held: Held, down: bool) -> Vec<str> {
+    match held {
+        .Buttons { codes } => {
+            let words: Vec<str> = ["click"]
+            for c in codes { words.push(hex((if down { 0x40u64 } else { 0x80u64 }) | c)) }
+            words
+        }
+        .Keys { codes } => {
+            let words: Vec<str> = ["key"]
+            let state = if down { "1" } else { "0" }
+            for c in (if down { codes.clone() } else { reversed(codes) }) { words.push("$c:$state") }
+            words
+        }
+    }
+}
+
+fn combo_words(combos: Vec<Combo>) -> Vec<str> {
+    let words: Vec<str> = []
+    for combo in combos {
+        for m in combo.modifiers { words.push("-M"); words.push(m.clone()) }
+        words.push("-k")
+        words.push(combo.keysym.clone())
+        for m in reversed(combo.modifiers) { words.push("-m"); words.push(m.clone()) }
+    }
+    words
+}
+
+pub fn command_lines(stroke: Stroke, nested: bool) -> Vec<CommandLine> {
+    match stroke {
+        .Click { button, count } => {
+            if nested { return [wlrctl(["pointer", "click", button.name()]) for _ in 0..count] }
+            [ydotool(["click", "-r", "$count", "-D", "60", hex(0xc0 | button.code())])]
+        }
+        .Down { held } => [ydotool(held_words(held, true))],
+        .Up { held } => [ydotool(held_words(held, false))],
+        .Wheel { notch } => {
+            if nested { return [wlrctl(["pointer", "scroll", "${-15 * notch.along}", "${-15 * notch.across}"])] }
+            [ydotool(["mousemove", "--wheel", "-x", "${notch.across}", "-y", "${notch.along}"])]
+        }
+        .Combos { combos } => [CommandLine { program: "wtype", args: combo_words(combos) }],
+    }
+}
