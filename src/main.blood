@@ -2,31 +2,44 @@ namespace hyprhand
 
 const PATIENCE: i64 = 2_000_000_000
 
-fn application_count(session: str) -> u64
+fn accessibility_address(session: str) -> str
     needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Clock }
     fails { hyprhand.dbus.Error }
 {
     let bus = hyprhand.dbus.connect(session, 1000, PATIENCE)?
     defer { hyprhand.dbus.Bus.close(move bus) }
     let reply = bus.call(hyprhand.dbus.Call { destination: "org.a11y.Bus", path: "/org/a11y/bus", interface: "org.a11y.Bus", member: "GetAddress", args: [] }, PATIENCE)?
-    let desktop = hyprhand.dbus.connect(reply[0].as_str() ?? "", 1000, PATIENCE)?
-    defer { hyprhand.dbus.Bus.close(move desktop) }
-    let children = desktop.call(hyprhand.dbus.Call { destination: "org.a11y.atspi.Registry", path: "/org/a11y/atspi/accessible/root", interface: "org.a11y.atspi.Accessible", member: "GetChildren", args: [] }, PATIENCE)?
-    children[0].items().len()
+    reply[0].as_str() ?? ""
 }
 
-pub fn main() -> u8 fails { std.sys.IoError } {
+@derive(std.Json)
+struct Request { windows: Vec<RequestWindow> }
+
+@derive(std.Json)
+struct RequestWindow { id: str, pid: u64, title: str, bounds: Vec<i64> }
+
+@derive(std.Json)
+struct Line { role: str, name: str, path: Vec<u64>, bounds: Vec<i64>, interactive: bool, description: Option<str>, actions: Vec<str>, states: Vec<str>, text: Option<str>, value: Option<f64>, window: str, pid: u64 }
+
+fn show(session: str, text: str) needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { hyprhand.dbus.Error, std.sys.IoError, std.json.Bad } {
+    let request = std.json.decode<Request>(text)?
+    let windows = [hyprhand.a11y.Window { id: w.id.clone(), pid: w.pid, title: w.title.clone(), bounds: hyprhand.a11y.Rect { x: w.bounds[0], y: w.bounds[1], w: w.bounds[2], h: w.bounds[3] } } for w in request.windows]
+    let address = accessibility_address(session)?
+    provide { hyprhand.a11y.Desktop.Live(move address, 1000) } {
+        let tree = hyprhand.a11y.dump(windows)
+        for e in tree.elements {
+            let value: Option<f64> = if e.value is .Some(range) { .Some(range.current) } else { .None }
+            let line = Line { role: e.role.clone(), name: e.name.clone(), path: e.path.clone(), bounds: [e.bounds.x, e.bounds.y, e.bounds.w, e.bounds.h], interactive: e.interactive, description: e.description.clone(), actions: e.actions.clone(), states: e.states.clone(), text: e.text.clone(), value: value, window: e.window.clone(), pid: e.pid }
+            std.sys.Stdio.write_out("${std.json.encode(line)}\n")?
+        }
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, hyprhand.dbus.Error } {
     provide { std.sys.Host } {
         let address = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=/run/user/1000/bus"
-        match try application_count(address) {
-            .Ok(count) => {
-                std.sys.Stdio.write_out("$count applications\n")?
-                0
-            },
-            .Err(e) => {
-                std.sys.Stdio.write_err_bytes("${e.message()}\n")?
-                1
-            },
-        }
+        let text = std.sys.Fs.read_text(std.sys.Env.arg(0) ?? "/dev/stdin")?
+        show(address, text)?
+        0
     }
 }

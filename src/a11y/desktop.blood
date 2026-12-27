@@ -1,0 +1,130 @@
+namespace hyprhand.a11y
+
+pub service Desktop {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error }
+}
+
+const PATIENCE: i64 = 2_000_000_000
+const DBUS: str = "org.freedesktop.DBus"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+
+fn hang_up(move line: std.sync.Mutex<hyprhand.dbus.Bus>) needs { std.sys.Net } {
+    hyprhand.dbus.Bus.close(std.sync.Mutex.into_inner(move line))
+}
+
+fn dial(address: str, uid: u32) -> std.sync.Mutex<hyprhand.dbus.Bus>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.dbus.Error }
+{
+    std.sync.Mutex.new(move hyprhand.dbus.connect(address, uid, PATIENCE)?)
+}
+
+pub layer Desktop.Live(move address: str, uid: u32): Desktop
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.dbus.Error }
+{
+    let line: std.sync.Mutex<hyprhand.dbus.Bus> = dial(address, uid)?
+    defer hang_up(move line)
+
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        std.sync.Mutex.with(line) { mut bus =>
+            bus.call(hyprhand.dbus.Call { destination: peer.clone(), path: path.clone(), interface: interface.clone(), member: member.clone(), args: args.clone() }, PATIENCE)?
+        }
+    }
+}
+
+pub struct Node { peer: str, path: str }
+
+pub fn root() -> Node { Node { peer: "org.a11y.atspi.Registry", path: "/org/a11y/atspi/accessible/root" } }
+
+fn Node.ask(n: Node, interface: str, member: str, move args: Vec<hyprhand.dbus.Value>) -> Option<hyprhand.dbus.Value> needs { Desktop } {
+    let reply = Desktop.call(n.peer, n.path, "org.a11y.atspi.$interface", member, args) catch { _ => return .None }
+    if reply.len() == 0 { .None } else { .Some(reply[0].clone()) }
+}
+
+fn Node.property(n: Node, interface: str, name: str) -> Option<hyprhand.dbus.Value> needs { Desktop } {
+    let reply = Desktop.call(n.peer, n.path, PROPERTIES, "Get", [.Str("org.a11y.atspi.$interface"), .Str(name.clone())]) catch { _ => return .None }
+    if reply.len() == 0 { .None } else { .Some(reply[0].clone()) }
+}
+
+fn reference(value: hyprhand.dbus.Value) -> Option<Node> {
+    let parts = value.items()
+    if parts.len() != 2 { return .None }
+    let path = parts[1].as_str() ?? ""
+    if path == "" || path == "/org/a11y/atspi/null" { return .None }
+    .Some(Node { peer: parts[0].as_str() ?? "", path: path })
+}
+
+pub fn Node.child(n: Node, index: u64) -> Option<Node> needs { Desktop } {
+    let .Some(found) = n.ask("Accessible", "GetChildAtIndex", [.I32(index.to_i32())]) else { return .None }
+    reference(found)
+}
+
+pub fn Node.child_count(n: Node) -> u64 needs { Desktop } {
+    let count = (n.property("Accessible", "ChildCount") ?? .I32(0)).as_i64() ?? 0
+    if count < 0 { 0 } else { count.to_u64() }
+}
+
+pub fn Node.text_property(n: Node, name: str) -> str needs { Desktop } {
+    ((n.property("Accessible", name) ?? .Str("")).as_str() ?? "").trim()
+}
+
+pub fn Node.role(n: Node) -> str needs { Desktop } {
+    if n.ask("Accessible", "GetRole", []) is .Some(number) {
+        if standard_role(number.as_i64() ?? -1) is .Some(name) { return name }
+    }
+    (n.ask("Accessible", "GetRoleName", []) ?? .Str("")).as_str() ?? ""
+}
+
+pub fn Node.offers(n: Node, interface: str) -> bool needs { Desktop } {
+    for offered in (n.ask("Accessible", "GetInterfaces", []) ?? .Fields { items: [] }).items() {
+        if offered.as_str() == .Some("org.a11y.atspi.$interface") { return true }
+    }
+    false
+}
+
+pub fn Node.pid(n: Node) -> u64 needs { Desktop } {
+    let reply = Desktop.call(DBUS, "/org/freedesktop/DBus", DBUS, "GetConnectionUnixProcessID", [.Str(n.peer.clone())]) catch { _ => return 0 }
+    if reply.len() == 0 { return 0 }
+    (reply[0].as_i64() ?? 0).to_u64()
+}
+
+pub fn Node.states(n: Node) -> States needs { Desktop } {
+    let words = (n.ask("Accessible", "GetState", []) ?? .Fields { items: [] }).items()
+    let bits = 0u64
+    for i in 0..words.len() {
+        if i < 2 { bits = bits | ((words[i].as_i64() ?? 0).to_u64() << (i * 32)) }
+    }
+    States { bits: bits }
+}
+
+pub fn Node.extents(n: Node) -> Option<Rect> needs { Desktop } {
+    let .Some(found) = n.ask("Component", "GetExtents", [.U32(1)]) else { return .None }
+    let sides = found.items()
+    if sides.len() != 4 { return .None }
+    .Some(Rect { x: sides[0].as_i64() ?? 0, y: sides[1].as_i64() ?? 0, w: sides[2].as_i64() ?? 0, h: sides[3].as_i64() ?? 0 })
+}
+
+pub fn Node.actions(n: Node) -> Vec<str> needs { Desktop } {
+    let count = (n.property("Action", "NActions") ?? .I32(0)).as_i64() ?? 0
+    let names: Vec<str> = []
+    for i in 0..count { names.push((n.ask("Action", "GetName", [.I32(i.to_i32())]) ?? .Str("")).as_str() ?? "") }
+    names
+}
+
+pub fn Node.text(n: Node) -> Option<str> needs { Desktop } {
+    let .Some(length) = n.property("Text", "CharacterCount") else { return .None }
+    let count = length.as_i64() ?? 0
+    let shown = if count > 400 { 400 } else { count }
+    let .Some(content) = n.ask("Text", "GetText", [.I32(0), .I32(shown.to_i32())]) else { return .None }
+    content.as_str()
+}
+
+pub fn Node.range(n: Node) -> Option<Range> needs { Desktop } {
+    let .Some(current) = n.property("Value", "CurrentValue") else { return .None }
+    .Some(Range {
+        current: current.as_f64() ?? 0.0,
+        min: (n.property("Value", "MinimumValue") ?? .F64(0.0)).as_f64() ?? 0.0,
+        max: (n.property("Value", "MaximumValue") ?? .F64(0.0)).as_f64() ?? 0.0,
+    })
+}
