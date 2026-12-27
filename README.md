@@ -6,8 +6,6 @@ Give your coding agent hands on your [Hyprland](https://hyprland.org) desktop. I
 
 ![Two agents work in parallel: one computes 12 × 34 × 25 in KCalc, the other paints "HI!" and types "hyprhand" in Pinta](docs/demo.gif)
 
-Two agents share the desktop in the demo, which runs at 1.6× speed. `calc` works out 12 × 34 × 25 in KCalc and confirms each result. `artist` picks colors in Pinta, paints, sets a font size in a dialog, types, and throws the picture away. Nobody gave them coordinates: each target came from a description like "the red color swatch".
-
 ## What it feels like
 
 - **Every agent gets its own cursor.** Each one has a color and a name tag, ripples where it clicks, and fades out when its agent goes quiet. Several agents can work at once, and you can still tell who did what.
@@ -18,7 +16,7 @@ Two agents share the desktop in the demo, which runs at 1.6× speed. `calc` work
 
 ## Install
 
-hyprhand is [houseplant software](https://www.hannahilea.com/blog/houseplant-programming): it grows on my desktop (CachyOS, Hyprland, three monitors) and I tend it when a leaf wilts or it outgrows its pot. Take a cutting if it looks useful: pot it on your machine, let your agent reshape it to fit, and water it yourself. I won't be tending it there. You can send pull requests, but I may or may not merge them. Happy growing!
+hyprhand is [houseplant software](https://www.hannahilea.com/blog/houseplant-programming) 🪴: "tiny software just for yourself", as Hannah Robertson puts it. It grows on my desktop (CachyOS, Hyprland, three monitors), and I tend it when a leaf wilts or it outgrows its pot. Cuttings are welcome: take one and let your agent repot it on your machine. From then on it is yours to water, because "once a plant/code has taken up residence in your home, it is no longer my responsibility." Pull requests may or may not take root. Happy growing!
 
 ```bash
 git clone https://github.com/JosXa/hyprhand.git ~/hyprhand
