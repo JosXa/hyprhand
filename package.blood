@@ -6,4 +6,5 @@ Package {
     ffi: Ffi {
         symbols: ["memfd_create", "ftruncate", "mmap", "munmap", "close", "sendmsg"]
     }
+    deps: [Dep { name: "svg", source: .Blood }]
 }
