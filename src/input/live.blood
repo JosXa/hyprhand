@@ -1,0 +1,93 @@
+namespace hyprhand.input
+
+fn start_problem(program: str, e: std.sys.IoError) -> hyprhand.Problem {
+    if e.kind == .NotFound { hyprhand.never_ran("$program is required for pointer and keyboard input") } else { hyprhand.problem("$program failed: $e") }
+}
+
+fn run_tool(program: str, args: Vec<str>, environment: Vec<str>) needs { std.sys.Process } fails { hyprhand.Problem } {
+    let command = std.sys.Command { args: args.clone(), env: .Some(environment.clone()), ..std.sys.command(program) }
+    let output = std.sys.Process.run_status(command) catch { e => fail start_problem(program, e) }
+    if output.status != .Code(0) { fail hyprhand.problem("$program failed: ${std.text.trim(output.stderr)}") }
+}
+
+pub fn focus_changes(mut received: std.bytes.Bytes) -> Vec<Option<str>> {
+    let text = std.text.from_utf8_lossy(std.bytes.Bytes.view_of(received))
+    let lines = std.text.split(text, "\n")
+    let rest = lines[lines.len() - 1].clone()
+    let changes: Vec<Option<str>> = []
+    for i in 0..lines.len() - 1 {
+        if !lines[i].starts_with("activewindowv2>>") { continue }
+        let address = std.text.replace(lines[i][16..lines[i].len()].clone(), "0x", "")
+        changes.push(if address == "" { .None } else { .Some("0x$address") })
+    }
+    received.clear()
+    received.push_str(rest)
+    changes
+}
+
+enum Focus { Kept, Left { to: Option<str> } }
+
+fn watch_focus(events: std.os.Fd, mut received: std.bytes.Bytes, window: str, patience: i64) -> Focus
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.Problem }
+{
+    let deadline = std.sys.Clock.now().to_i64() + patience
+    let ready = hyprhand.net.wait_readable(events, deadline) catch { e => fail hyprhand.problem("cannot watch the keyboard focus: $e") }
+    if !ready { return .Kept }
+    let count = std.sys.Net.recv_upto(events, mut received, 65536) catch { e => fail hyprhand.problem("cannot watch the keyboard focus: $e") }
+    if count == 0 { fail hyprhand.problem("Hyprland stopped reporting the keyboard focus") }
+    for change in focus_changes(mut received) {
+        if (change ?? "") != window { return .Left(change.clone()) }
+    }
+    .Kept
+}
+
+fn type_watched(events: std.os.Fd, text: str, window: str, environment: Vec<str>)
+    needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
+    fails { hyprhand.Problem }
+{
+    assert_focus(.Some(window.clone()))?
+    let command = std.sys.Command { args: ["-d", "4", "--", text.clone()], env: .Some(environment.clone()), ..std.sys.command("wtype") }
+    let typing = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { e => fail start_problem("wtype", e) }
+    let received = std.bytes.Bytes.new()
+    loop {
+        let ended = match try typing.try_wait() {
+            .Ok(exit) => exit is .Some(_),
+            .Err(_) => true,
+        }
+        match try watch_focus(events, mut received, window, if ended { 1_000_000 } else { 5_000_000 }) {
+            .Err(e) => {
+                std.sys.IoChild.abort(move typing)
+                fail e
+            }
+            .Ok(.Left(to)) => {
+                std.sys.IoChild.abort(move typing)
+                fail focus_problem(to)
+            }
+            .Ok(.Kept) => {}
+        }
+        if ended { break }
+    }
+    let output = std.sys.IoChild.close(move typing) catch { e => fail start_problem("wtype", e) }
+    if output.status != .Code(0) { fail hyprhand.problem("wtype failed: ${std.text.trim(output.stderr)}") }
+}
+
+pub layer Tools.Live(environment: Vec<str>, event_socket: str): Tools
+    needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
+{
+    fn run(program: str, args: Vec<str>) fails { hyprhand.Problem } { run_tool(program, args, environment)? }
+    fn type_text(text: str, window: Option<str>) fails { hyprhand.Problem } { type_live(text, window, environment, event_socket)? }
+}
+
+fn type_live(text: str, window: Option<str>, environment: Vec<str>, event_socket: str)
+    needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
+    fails { hyprhand.Problem }
+{
+    let .Some(address) = window else {
+        assert_focus(.None)?
+        return run_tool("wtype", ["-d", "4", "--", text.clone()], environment)?
+    }
+    let events = std.sys.Unix.connect(event_socket) catch { e => fail hyprhand.problem("cannot watch the keyboard focus: $e") }
+    defer { std.sys.Net.close(move events) catch { _ => {} } }
+    type_watched(events, text, address, environment)?
+}

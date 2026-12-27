@@ -1,0 +1,9 @@
+namespace hyprhand
+
+pub struct Problem { why: str, untouched: bool }
+
+pub fn problem(why: str) -> Problem { Problem { why: why.clone(), untouched: false } }
+
+pub fn never_ran(why: str) -> Problem { Problem { why: why.clone(), untouched: true } }
+
+impl std.Show for Problem { fn show(p: Self, mut out: str) { out.push(p.why) } }

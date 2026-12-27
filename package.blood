@@ -6,5 +6,5 @@ Package {
     ffi: Ffi {
         symbols: ["memfd_create", "ftruncate", "mmap", "munmap", "close", "memcpy", "sendmsg"]
     }
-    deps: [Dep { name: "svg", source: .Blood }, Dep { name: "verify", source: .Blood }]
+    deps: [Dep { name: "svg", source: .Blood }, Dep { name: "verify", source: .Blood }, Dep { name: "regex", source: .Blood }]
 }

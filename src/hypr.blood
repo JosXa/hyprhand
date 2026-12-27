@@ -1,0 +1,179 @@
+namespace hyprhand.hypr
+
+const PATIENCE: i64 = 5_000_000_000
+
+pub service Compositor { fn ask(request: str) -> str fails { hyprhand.Problem }; }
+
+fn exchange(path: str, request: str) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { hyprhand.Problem } {
+    let fd = std.sys.Unix.connect(path) catch { e => fail hyprhand.problem("Hyprland is unreachable: $e") }
+    defer { std.sys.Net.close(move fd) catch { _ => {} } }
+    std.sys.Net.send(fd, request) catch { e => fail hyprhand.problem("Hyprland is unreachable: $e") }
+    let deadline = std.sys.Clock.now().to_i64() + PATIENCE
+    let answer = std.bytes.Bytes.new()
+    loop {
+        let ready = hyprhand.net.wait_readable(fd, deadline) catch { e => fail hyprhand.problem("Hyprland is unreachable: $e") }
+        if !ready { fail hyprhand.problem("Hyprland did not answer within 5 seconds") }
+        let count = std.sys.Net.recv_upto(fd, mut answer, 65536) catch { e => fail hyprhand.problem("Hyprland is unreachable: $e") }
+        if count == 0 { return std.text.from_utf8_lossy(std.bytes.Bytes.view_of(answer)) }
+    }
+}
+
+pub layer Compositor.Live(path: str): Compositor needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    fn ask(request: str) -> str fails { hyprhand.Problem } { exchange(path, request)? }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Box { x: i64, y: i64, w: i64, h: i64 }
+
+pub fn Box.center(b: Box) -> (i64, i64) { (b.x + b.w / 2, b.y + b.h / 2) }
+
+pub fn Box.contains(b: Box, x: i64, y: i64) -> bool { x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h }
+
+pub struct Window {
+    id: str
+    address: str
+    app: str
+    title: str
+    pid: u64
+    bounds: Box
+    workspace: str
+    workspace_id: i64
+    floating: bool
+    pinned: bool
+    visible: bool
+    focused: bool
+    xwayland: bool
+    focus_rank: i64
+}
+
+pub fn field(v: std.json.Value, name: str) -> std.json.Value { v.get(name) catch { _ => .Null } }
+
+pub fn text_of(v: std.json.Value, name: str) -> str { field(v, name).as_str() ?? "" }
+
+pub fn number_of(v: std.json.Value, name: str) -> i64 { field(v, name).as_i64() ?? 0 }
+
+pub fn flag_of(v: std.json.Value, name: str) -> bool { field(v, name).as_bool() ?? false }
+
+pub fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let items: Vec<std.json.Value> = []
+    match v {
+        .List { items: found } => { for i in 0..found.len() { items.push(found[i].clone()) } },
+        .Object { keys: _, values } => { for i in 0..values.len() { items.push(values[i].clone()) } },
+        _ => {}
+    }
+    items
+}
+
+pub fn query(what: str) -> std.json.Value needs { Compositor } fails { hyprhand.Problem } {
+    let answer = Compositor.ask("j/$what")?
+    std.json.Value.parse(answer) catch { _ => fail hyprhand.problem("Hyprland answered $what with something other than JSON: $answer") }
+}
+
+fn order(request: str) needs { Compositor } fails { hyprhand.Problem } {
+    let answer = std.text.trim(Compositor.ask(request)?)
+    if answer.len() > 0 && answer != "ok" { fail hyprhand.problem("hyprctl $request: $answer") }
+}
+
+pub fn quoted(text: str) -> str {
+    let escaped = std.text.replace(std.text.replace(std.text.replace(text, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n")
+    "\"$escaped\""
+}
+
+pub fn dispatch(expression: str) needs { Compositor } fails { hyprhand.Problem } { order("/dispatch $expression")? }
+
+pub fn follow_mouse() -> i64 needs { Compositor } fails { hyprhand.Problem } { number_of(query("getoption input:follow_mouse")?, "int") }
+
+pub fn set_follow_mouse(value: i64) needs { Compositor } fails { hyprhand.Problem } {
+    order("/eval hl.config({ input = { follow_mouse = $value } })")?
+}
+
+pub fn pointer() -> (i64, i64) needs { Compositor } fails { hyprhand.Problem } {
+    let at = query("cursorpos")?
+    (number_of(at, "x"), number_of(at, "y"))
+}
+
+pub fn move_pointer(x: i64, y: i64) needs { Compositor } fails { hyprhand.Problem } { dispatch("hl.dsp.cursor.move({ x = $x, y = $y })")? }
+
+pub fn focused_address() -> Option<str> needs { Compositor } fails { hyprhand.Problem } {
+    let address = text_of(query("activewindow")?, "address")
+    if address == "" { .None } else { .Some(address) }
+}
+
+const EXCLUSIVE_LAYER: str = "/repl for _, layer in ipairs(hl.get_layers()) do if layer.mapped and layer.layer >= 2 and layer.keyboard_interactivity == 1 then return layer.namespace end end return \"\""
+
+pub fn assert_focus_available() needs { Compositor } fails { hyprhand.Problem } {
+    let layer = std.text.trim(Compositor.ask(EXCLUSIVE_LAYER)?)
+    if layer.len() > 0 { fail hyprhand.problem("The $layer layer holds exclusive keyboard focus. Try again after it closes.") }
+}
+
+pub fn focus(address: str) needs { Compositor } fails { hyprhand.Problem } {
+    assert_focus_available()?
+    dispatch("hl.dsp.focus({ window = ${quoted("address:$address")} })")?
+}
+
+pub fn layer_namespaces() -> Vec<str> needs { Compositor } fails { hyprhand.Problem } {
+    let names: Vec<str> = []
+    for output in items_of(query("layers")?) {
+        for level in items_of(field(output, "levels")) {
+            for layer in items_of(level) {
+                let name = text_of(layer, "namespace")
+                if name != "" && name != "hyprhand" && !names.contains(name) { names.push(name) }
+            }
+        }
+    }
+    names
+}
+
+fn pair(v: std.json.Value, name: str) -> (i64, i64) {
+    let items = items_of(field(v, name))
+    if items.len() == 2 { (items[0].as_i64() ?? 0, items[1].as_i64() ?? 0) } else { (0, 0) }
+}
+
+pub fn list_windows(all: bool) -> Vec<Window> needs { Compositor } fails { hyprhand.Problem } {
+    let shown: Vec<i64> = []
+    for m in items_of(query("monitors")?) {
+        shown.push(number_of(field(m, "activeWorkspace"), "id"))
+        let special = number_of(field(m, "specialWorkspace"), "id")
+        if special != 0 { shown.push(special) }
+    }
+    let focused = focused_address()? ?? ""
+    let windows: Vec<Window> = []
+    for c in items_of(query("clients")?) {
+        let (x, y) = pair(c, "at")
+        let (w, h) = pair(c, "size")
+        if !flag_of(c, "mapped") || flag_of(c, "hidden") || w <= 1 || h <= 1 { continue }
+        let address = text_of(c, "address")
+        let space = field(c, "workspace")
+        let visible = shown.contains(number_of(space, "id"))
+        if !all && !visible { continue }
+        let class = text_of(c, "class")
+        windows.push(Window {
+            id: "w${address[std.num.max(address.len(), 4) - 4..address.len()]}", address: address.clone(),
+            app: if class != "" { class } else { text_of(c, "initialClass") }, title: text_of(c, "title"),
+            pid: number_of(c, "pid").to_u64(), bounds: Box { x: x, y: y, w: w, h: h },
+            workspace: text_of(space, "name"), workspace_id: number_of(space, "id"),
+            floating: flag_of(c, "floating"), pinned: flag_of(c, "pinned"), visible: visible, focused: address == focused,
+            xwayland: flag_of(c, "xwayland"), focus_rank: number_of(c, "focusHistoryID"),
+        })
+    }
+    std.sort.sort_by_key(mut windows, { w => w.focus_rank })
+    windows
+}
+
+fn prefer_visible(windows: Vec<Window>) -> Option<Window> {
+    for w in windows { if w.visible { return .Some(w.clone()) } }
+    if windows.len() > 0 { .Some(windows[0].clone()) } else { .None }
+}
+
+pub fn find_window(needle: str, windows: Vec<Window>) -> Option<Window> fails { hyprhand.Problem } {
+    for w in windows { if w.id == needle || w.address == needle || "address:${w.address}" == needle { return .Some(w.clone()) } }
+    let lowered = std.text.lower(needle)
+    let same_app = [w.clone() for w in windows if std.text.lower(w.app) == lowered]
+    if same_app.len() > 0 { return prefer_visible(same_app) }
+    let pattern = regex.compile_pcre_with(needle, regex.PcreOptions { case_insensitive: true }) catch {
+        e => fail hyprhand.problem("\"$needle\" is not a valid window pattern: $e")
+    }
+    prefer_visible([w.clone() for w in windows if pattern.is_match(w.app) || pattern.is_match(w.title)])
+}
+
+pub fn no_window(needle: str) -> hyprhand.Problem { hyprhand.problem("No window matches \"$needle\". Run \"hyprhand windows --all\" to list windows.") }

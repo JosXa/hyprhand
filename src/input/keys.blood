@@ -1,0 +1,85 @@
+namespace hyprhand.input
+
+pub struct Combo { modifiers: Vec<str>, keysym: str }
+
+fn key_alias(name: str) -> Option<str> {
+    .Some(match name {
+        "enter" | "return" => "Return",
+        "esc" | "escape" => "Escape",
+        "tab" => "Tab",
+        "space" => "space",
+        "backspace" | "bs" => "BackSpace",
+        "delete" | "del" => "Delete",
+        "insert" | "ins" => "Insert",
+        "up" => "Up",
+        "down" => "Down",
+        "left" => "Left",
+        "right" => "Right",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" | "pgup" => "Prior",
+        "pagedown" | "pgdn" => "Next",
+        "menu" => "Menu",
+        "print" => "Print",
+        "plus" | "minus" | "comma" | "period" | "slash" | "backslash" | "semicolon" | "apostrophe" | "grave" | "equal" => name.clone(),
+        _ => return .None,
+    })
+}
+
+fn modifier_alias(name: str) -> Option<str> {
+    .Some(match name {
+        "ctrl" | "control" => "ctrl",
+        "shift" => "shift",
+        "alt" => "alt",
+        "altgr" => "altgr",
+        "super" | "win" | "meta" | "cmd" | "logo" => "logo",
+        _ => return .None,
+    })
+}
+
+fn is_function_key(lowered: str) -> bool {
+    if lowered.len() < 2 || lowered.len() > 3 || lowered.byte(0) != 102 { return false }
+    for i in 1..lowered.len() { if lowered.byte(i) < 48 || lowered.byte(i) > 57 { return false } }
+    true
+}
+
+pub fn parse_combo(text: str) -> Combo fails { hyprhand.Problem } {
+    let parts = [std.text.trim(p).clone() for p in std.text.split(text, "+") if std.text.trim(p).len() > 0]
+    if parts.len() == 0 { fail hyprhand.problem("Empty key combo \"$text\"") }
+    let modifiers: Vec<str> = []
+    for i in 0..parts.len() - 1 {
+        let .Some(modifier) = modifier_alias(std.text.lower(parts[i])) else { fail hyprhand.problem("Unknown modifier \"${parts[i]}\" in \"$text\"") }
+        modifiers.push(modifier)
+    }
+    let key = parts[parts.len() - 1].clone()
+    let lowered = std.text.lower(key)
+    let keysym = if key_alias(lowered) is .Some(alias) { alias.clone() }
+        else if is_function_key(lowered) { std.text.upper(key) }
+        else if std.text.char_count(key) == 1 && modifiers.len() > 0 { lowered }
+        else { key }
+    Combo { modifiers: modifiers, keysym: keysym }
+}
+
+pub fn modifier_code(modifier: str) -> u64 {
+    match modifier { "ctrl" => 29, "shift" => 42, "alt" => 56, "altgr" => 100, _ => 125 }
+}
+
+fn named_code(keysym: str) -> Option<u64> {
+    .Some(match keysym {
+        "Escape" => 1, "minus" => 12, "equal" => 13, "BackSpace" => 14, "Tab" => 15, "Return" => 28, "semicolon" => 39,
+        "apostrophe" => 40, "grave" => 41, "backslash" => 43, "comma" => 51, "period" => 52, "slash" => 53, "space" => 57,
+        "Print" => 99, "Home" => 102, "Up" => 103, "Prior" => 104, "Left" => 105, "Right" => 106, "End" => 107, "Down" => 108,
+        "Next" => 109, "Insert" => 110, "Delete" => 111, "Menu" => 127, "F1" => 59, "F2" => 60, "F3" => 61, "F4" => 62,
+        "F5" => 63, "F6" => 64, "F7" => 65, "F8" => 66, "F9" => 67, "F10" => 68, "F11" => 87, "F12" => 88,
+        _ => return .None,
+    })
+}
+
+pub fn key_code(keysym: str) -> u64 fails { hyprhand.Problem } {
+    if named_code(keysym) is .Some(code) { return code }
+    if keysym.len() == 1 {
+        let rows: Vec<(str, u64)> = [("1234567890", 2), ("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)]
+        for (row, first) in rows { if (try std.text.find(row, std.text.lower(keysym))) is .Ok(index) { return first + index } }
+    }
+    fail hyprhand.problem("Key \"$keysym\" has no physical key code; physical keys cover letters, digits, F1-F12, navigation keys and common punctuation")
+}

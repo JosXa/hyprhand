@@ -1,0 +1,138 @@
+namespace hyprhand.input
+
+pub struct Desk { directory: str, signature: str, nested: bool, restores: bool }
+
+pub service Tools {
+    fn run(program: str, args: Vec<str>) fails { hyprhand.Problem };
+    fn type_text(text: str, window: Option<str>) fails { hyprhand.Problem };
+}
+
+@derive(std.Json, Eq)
+struct Debt { hover: bool, buttons: Vec<u64>, keys: Vec<u64> }
+
+fn Desk.debt_path(d: Desk) -> str { "${d.directory}/input-${d.signature}.json" }
+
+fn Desk.debt(d: Desk) -> Debt needs { std.sys.Fs } {
+    let nothing = Debt { hover: false, buttons: [], keys: [] }
+    let text = std.sys.Fs.read_text(d.debt_path()) catch { _ => return nothing }
+    (try std.json.decode<Debt>(text)).ok() ?? nothing
+}
+
+fn Desk.record(d: Desk, debt: Debt) needs { std.sys.Fs } fails { hyprhand.Problem } {
+    let path = d.debt_path()
+    if debt.hover || debt.buttons.len() > 0 || debt.keys.len() > 0 {
+        std.sys.Fs.write_atomic(path, std.json.encode(debt)) catch { e => fail hyprhand.problem("cannot note what input must undo: $e") }
+    } else {
+        std.sys.Fs.remove_tree(path) catch { e => fail hyprhand.problem("cannot clear the input note: $e") }
+    }
+}
+
+fn hex(value: u64) -> str { "0x${std.text.fmt_hex_u64(value, 2)}" }
+
+fn click_words(buttons: Vec<u64>) -> Vec<str> {
+    let words = ["click"]
+    for b in buttons { words.push(hex(0x80 | b)) }
+    words
+}
+
+fn key_words(codes: Vec<u64>, down: u64) -> Vec<str> {
+    let words = ["key"]
+    for c in codes { words.push("$c:$down") }
+    words
+}
+
+fn Desk.settle_debt(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor, Tools } fails { hyprhand.Problem } {
+    let debt = d.debt()
+    let failure: Option<hyprhand.Problem> = .None
+    if debt.buttons.len() > 0 {
+        match try Tools.run("ydotool", click_words(debt.buttons)) {
+            .Ok(_) => debt.buttons = [],
+            .Err(e) => failure = .Some(e),
+        }
+    }
+    if debt.keys.len() > 0 {
+        match try Tools.run("ydotool", key_words(debt.keys, 0)) {
+            .Ok(_) => debt.keys = [],
+            .Err(e) => failure = .Some(e),
+        }
+    }
+    if debt.hover {
+        match try resume_hover() {
+            .Ok(_) => debt.hover = false,
+            .Err(e) => failure = .Some(e),
+        }
+    }
+    d.record(debt)?
+    if failure is .Some(e) { fail e }
+}
+
+fn resume_hover() needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    if hyprhand.hypr.follow_mouse()? == 0 { hyprhand.hypr.set_follow_mouse(1)? }
+}
+
+fn Desk.pause_hover(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    if hyprhand.hypr.follow_mouse()? != 1 { return }
+    d.record(Debt { hover: true, ..d.debt() })?
+    hyprhand.hypr.set_follow_mouse(0)?
+}
+
+fn Desk.press(d: Desk, owed: Debt, words: Vec<str>) needs { std.sys.Fs, Tools } fails { hyprhand.Problem } {
+    let before = d.debt()
+    d.record(owed)?
+    if (try Tools.run("ydotool", words)) is .Err(e) {
+        if e.untouched { d.record(before)? }
+        fail e
+    }
+}
+
+fn Desk.press_button(d: Desk, button: u64) needs { std.sys.Fs, Tools } fails { hyprhand.Problem } {
+    let debt = d.debt()
+    debt.buttons.push(button)
+    d.press(debt, ["click", hex(0x40 | button)])?
+}
+
+fn Desk.release_button(d: Desk, button: u64) needs { std.sys.Fs, Tools } fails { hyprhand.Problem } {
+    Tools.run("ydotool", ["click", hex(0x80 | button)])?
+    let debt = d.debt()
+    debt.buttons.retain({ b => b != button })
+    d.record(debt)?
+}
+
+fn Desk.press_chord(d: Desk, codes: Vec<u64>) needs { std.sys.Fs, Tools } fails { hyprhand.Problem } {
+    let debt = d.debt()
+    for i in 0..codes.len() { debt.keys.push(codes[codes.len() - 1 - i]) }
+    d.press(debt, key_words(codes, 1))?
+}
+
+fn Desk.release_chord(d: Desk) needs { std.sys.Fs, Tools } fails { hyprhand.Problem } {
+    let debt = d.debt()
+    Tools.run("ydotool", key_words(debt.keys, 0))?
+    d.record(Debt { keys: [], ..debt })?
+}
+
+pub fn Desk.with_input<R>(d: Desk, action: || -> Result<R, hyprhand.Problem> from { action }) -> R
+    needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Tools }
+    fails { hyprhand.Problem }
+{
+    let lock = std.sys.Fs.lock_path_within("${d.directory}/input", std.time.seconds(20)) catch {
+        e => fail if e.kind == .TimedOut { hyprhand.problem("Another agent holds the input lock; try again") } else { hyprhand.problem("cannot take the input lock: $e") }
+    }
+    defer { std.sys.Fs.Lock.release(move lock) }
+    if (try d.settle_debt()) is .Err(e) {
+        let left = d.debt()
+        if left.buttons.len() + left.keys.len() > 0 { fail hyprhand.problem("An earlier run left a button or key pressed and it cannot be released, so nothing was sent: $e") }
+    }
+    if (try d.pause_hover()) is .Err(e) {
+        let _ = try d.settle_debt()
+        fail e
+    }
+    let outcome = action()
+    let settled = try d.settle_debt()
+    match outcome {
+        .Err(e) => fail e,
+        .Ok(value) => {
+            settled?
+            value
+        }
+    }
+}
