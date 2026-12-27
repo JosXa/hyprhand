@@ -1,0 +1,9 @@
+/// Computer use for Hyprland: accessibility-first desktop control for AI agents.
+Package {
+    name: "hyprhand"
+    src: "src"
+    entry: "hyprhand.main"
+    ffi: Ffi {
+        symbols: ["getuid"]
+    }
+}

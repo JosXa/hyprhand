@@ -1,0 +1,132 @@
+namespace hyprhand.dbus
+
+pub enum Error {
+    Refused(str)
+    Remote { name: str, message: str }
+    Protocol
+    TimedOut
+    Io(std.sys.IoError)
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Refused(line) => "the bus refused the login: $line",
+        .Remote { name, message } => "$name: $message",
+        .Protocol => "the bus sent a malformed message",
+        .TimedOut => "the bus did not answer in time",
+        .Io(error) => "$error",
+    }
+}
+
+pub struct Bus {
+    fd: std.os.Fd
+    received: std.bytes.Bytes
+    serial: u32
+}
+
+pub fn socket_path(address: str) -> Option<str> {
+    for candidate in std.text.split(address, ";") {
+        if !candidate.starts_with("unix:") { continue }
+        for pair in std.text.split(candidate.clone(), ",") {
+            if pair.starts_with("unix:path=") { return .Some(pair[10..pair.len()].clone()) }
+            if pair.starts_with("path=") { return .Some(pair[5..pair.len()].clone()) }
+        }
+    }
+    .None
+}
+
+fn hex(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() { out.push(std.text.fmt_hex_u64(text.byte(i).to_u64(), 2)) }
+    out
+}
+
+fn wait_readable(fd: std.os.Fd, deadline: i64) needs { std.sys.Poll, std.sys.Clock } fails { Error } {
+    let left = deadline - std.sys.Clock.now().to_i64()
+    if left <= 0 { fail .TimedOut }
+    let poller = std.sys.Poll.open() catch { e => fail Error.Io(e) }
+    defer { std.sys.Poll.close(mut poller) catch { _ => {} } }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { e => fail Error.Io(e) }
+    let events: Vec<std.sys.PollEvent> = []
+    let count = std.sys.Poll.wait(mut poller, mut events, .Some(left.to_u64())) catch { e => fail Error.Io(e) }
+    if count == 0 { fail .TimedOut }
+}
+
+fn fill(mut bus: Bus, deadline: i64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    wait_readable(bus.fd, deadline)?
+    let got = std.sys.Net.recv_upto(bus.fd, mut bus.received, 65536) catch { e => fail Error.Io(e) }
+    if got == 0 { fail .Protocol }
+}
+
+fn login(mut bus: Bus, uid: u32, deadline: i64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let id = hex("$uid")
+    std.sys.Net.send(bus.fd, "\u{0}AUTH EXTERNAL $id\r\n") catch { e => fail Error.Io(e) }
+    loop {
+        if std.text.from_utf8_lossy(bus.received.view_of()).contains("\r\n") { break }
+        fill(mut bus, deadline)?
+    }
+    let line = std.text.from_utf8_lossy(bus.received.view_of())
+    if !line.starts_with("OK ") { fail Error.Refused(line.trim()) }
+    bus.received.clear()
+    std.sys.Net.send(bus.fd, "BEGIN\r\n") catch { e => fail Error.Io(e) }
+    let _ = bus.call(Call {
+        destination: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "Hello",
+        args: [],
+    }, deadline - std.sys.Clock.now().to_i64())?
+}
+
+pub fn Bus.close(move bus: Bus) needs { std.sys.Net } {
+    let Bus { fd, received: _, serial: _ } = move bus
+    std.sys.Net.close(move fd) catch { _ => {} }
+}
+
+pub fn connect(address: str, uid: u32, timeout_ns: i64) -> Bus
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Error }
+{
+    let .Some(path) = socket_path(address) else { fail Error.Refused("no unix socket in $address") }
+    let deadline = std.sys.Clock.now().to_i64() + timeout_ns
+    let fd = std.sys.Unix.connect(path) catch { e => fail Error.Io(e) }
+    let bus = Bus { fd: move fd, received: std.bytes.Bytes.new(), serial: 0 }
+    match try login(mut bus, uid, deadline) {
+        .Ok(_) => bus,
+        .Err(e) => {
+            Bus.close(move bus)
+            fail e
+        },
+    }
+}
+
+fn next(mut bus: Bus, deadline: i64) -> Message needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    loop {
+        let size = frame_length(bus.received.view_of()) catch { _ => fail Error.Protocol }
+        if size is .Some(length) && bus.received.len() >= length {
+            let message = decode(bus.received.view_of()[0..length]) catch { _ => fail Error.Protocol }
+            bus.received.consume(length)
+            return message
+        }
+        fill(mut bus, deadline)?
+    }
+}
+
+pub fn Bus.call(mut bus: Bus, call: Call, timeout_ns: i64) -> Vec<Value>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Error }
+{
+    let deadline = std.sys.Clock.now().to_i64() + timeout_ns
+    bus.serial += 1
+    let serial = bus.serial
+    std.sys.Net.send(bus.fd, call.encode(serial).view_of()) catch { e => fail Error.Io(e) }
+    loop {
+        let message = next(mut bus, deadline)?
+        if message.reply_to != serial { continue }
+        if message.kind == RETURN { return message.body }
+        if message.kind == ERROR {
+            let detail = if message.body.get_view(0) is .Some(v) { v.as_str() ?? "" } else { "" }
+            fail Error.Remote { name: message.error_name, message: detail }
+        }
+    }
+}

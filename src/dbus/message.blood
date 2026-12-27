@@ -1,0 +1,86 @@
+namespace hyprhand.dbus
+
+pub const CALL: u8 = 1
+pub const RETURN: u8 = 2
+pub const ERROR: u8 = 3
+pub const SIGNAL: u8 = 4
+
+pub struct Call {
+    pub destination: str
+    pub path: str
+    pub interface: str
+    pub member: str
+    pub args: Vec<Value>
+}
+
+pub struct Message {
+    pub kind: u8
+    pub reply_to: u32
+    pub sender: str
+    pub path: str
+    pub interface: str
+    pub member: str
+    pub error_name: str
+    pub body: Vec<Value>
+}
+
+fn header_field(code: u8, move value: Value) -> Value { .Fields { items: [.Byte(code), .Variant { inner: [value] }] } }
+
+pub fn Call.encode(call: Call, serial: u32) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for arg in call.args { arg.put(mut body) }
+    let fields: Vec<Value> = [
+        header_field(1, move .Path(call.path.clone())),
+        header_field(3, move .Str(call.member.clone())),
+    ]
+    if call.interface != "" { fields.push(header_field(2, move .Str(call.interface.clone()))) }
+    if call.destination != "" { fields.push(header_field(6, move .Str(call.destination.clone()))) }
+    if call.args.len() > 0 { fields.push(header_field(8, move .Signature(signature_of(call.args)))) }
+    let out: Vec<u8> = ['l', CALL, 0, 1]
+    put_u32(mut out, body.len().to_u32())
+    put_u32(mut out, serial)
+    Value.List { element: "(yv)", items: fields }.put(mut out)
+    pad(mut out, 8)
+    for byte in body { out.push(byte) }
+    out
+}
+
+fn round_up(value: u64, to: u64) -> u64 { (value + to - 1) / to * to }
+
+const MAX_MESSAGE: u64 = 134_217_728
+
+pub fn frame_length(data: [u8]) -> Option<u64> fails { Malformed } {
+    if data.len() < 16 { return .None }
+    if data[0] != 'l' || data[3] != 1 { fail Malformed {} }
+    let c = Cursor { at: 4 }
+    let body = read_u32(data, mut c)?.to_u64()
+    c.at = 12
+    let fields = read_u32(data, mut c)?.to_u64()
+    let total = round_up(16 + fields, 8) + body
+    if total > MAX_MESSAGE { fail Malformed {} }
+    .Some(total)
+}
+
+pub fn decode(data: [u8]) -> Message fails { Malformed } {
+    let c = Cursor { at: 12 }
+    let fields = read_all(data, mut c, "a(yv)")?
+    align(data, mut c, 8)?
+    let message = Message { kind: data[1], reply_to: 0, sender: "", path: "", interface: "", member: "", error_name: "", body: [] }
+    let signature = ""
+    for field in fields[0].items() {
+        let parts = field.items()
+        let text = parts[1].as_str() ?? ""
+        match parts[0].as_i64() ?? 0 {
+            1 => message.path = text,
+            2 => message.interface = text,
+            3 => message.member = text,
+            4 => message.error_name = text,
+            5 => message.reply_to = (parts[1].as_i64() ?? 0).to_u32(),
+            7 => message.sender = text,
+            8 => signature = text,
+            _ => {},
+        }
+    }
+    message.body = read_all(data, mut c, signature)?
+    message
+}

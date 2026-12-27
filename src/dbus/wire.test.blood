@@ -1,0 +1,35 @@
+namespace hyprhand.dbus
+
+test "a nested call survives encoding and decoding" {
+    let args: Vec<Value> = [
+        .Byte(7), .I16(-2), .I32(-70000), .I64(-5_000_000_000), .F64(1.5), .Bool(true),
+        .List { element: "(so)", items: [.Fields { items: [.Str(":1.4"), .Path("/a/b")] }] },
+        .Variant { inner: [.List { element: "t", items: [] }] },
+        .Str("grüße"),
+    ]
+    let expected = signature_of(args)
+    let bytes = Call { destination: ":1.4", path: "/x", interface: "a.b", member: "Do", args }.encode(9)
+    assert frame_length(bytes.view_of())? == .Some(bytes.len())
+    let message = decode(bytes.view_of())?
+    assert message.member == "Do"
+    assert message.path == "/x"
+    assert signature_of(message.body) == expected
+    assert message.body[1].as_i64() == .Some(-2)
+    assert message.body[2].as_i64() == .Some(-70000)
+    assert message.body[3].as_i64() == .Some(-5_000_000_000)
+    assert message.body[6].items()[0].items()[1].as_str() == .Some("/a/b")
+    assert message.body[8].as_str() == .Some("grüße")
+}
+
+test "every truncated message is refused or incomplete" {
+    let bytes = Call { destination: ":1.4", path: "/x", interface: "a.b", member: "Do", args: [.Str("hello"), .U64(3)] }.encode(1)
+    for length in 16..bytes.len() {
+        assert (try decode(bytes.view_of()[0..length])) is .Err(_)
+    }
+}
+
+test "socket path is found in bus addresses" {
+    assert socket_path("unix:path=/run/user/1000/bus,guid=ab") == .Some("/run/user/1000/bus")
+    assert socket_path("tcp:host=x;unix:guid=1,path=/b") == .Some("/b")
+    assert socket_path("tcp:host=x") == .None
+}

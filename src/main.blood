@@ -1,0 +1,32 @@
+namespace hyprhand
+
+const PATIENCE: i64 = 2_000_000_000
+
+fn application_count(session: str) -> u64
+    needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Clock }
+    fails { hyprhand.dbus.Error }
+{
+    let bus = hyprhand.dbus.connect(session, 1000, PATIENCE)?
+    defer { hyprhand.dbus.Bus.close(move bus) }
+    let reply = bus.call(hyprhand.dbus.Call { destination: "org.a11y.Bus", path: "/org/a11y/bus", interface: "org.a11y.Bus", member: "GetAddress", args: [] }, PATIENCE)?
+    let desktop = hyprhand.dbus.connect(reply[0].as_str() ?? "", 1000, PATIENCE)?
+    defer { hyprhand.dbus.Bus.close(move desktop) }
+    let children = desktop.call(hyprhand.dbus.Call { destination: "org.a11y.atspi.Registry", path: "/org/a11y/atspi/accessible/root", interface: "org.a11y.atspi.Accessible", member: "GetChildren", args: [] }, PATIENCE)?
+    children[0].items().len()
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let address = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=/run/user/1000/bus"
+        match try application_count(address) {
+            .Ok(count) => {
+                std.sys.Stdio.write_out("$count applications\n")?
+                0
+            },
+            .Err(e) => {
+                std.sys.Stdio.write_err_bytes("${e.message()}\n")?
+                1
+            },
+        }
+    }
+}
