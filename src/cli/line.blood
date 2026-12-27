@@ -1,0 +1,231 @@
+namespace hyprhand.cli
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Text, Number, Flag, List }
+
+pub struct Spec { name: str, about: str, kind: Kind, required: bool, fallback: Option<str> }
+
+pub struct Command { name: str, summary: str, positional: Vec<str>, options: Vec<Spec> }
+
+pub fn Command.option(c: Command, name: str) -> Option<Spec> {
+    for spec in c.options { if spec.name == name { return .Some(spec.clone()) } }
+    .None
+}
+
+pub fn find_command(commands: Vec<Command>, name: str) -> Option<Command> {
+    for command in commands { if command.name == name { return .Some(command.clone()) } }
+    .None
+}
+
+@derive(Eq, Show)
+pub struct Entry { key: str, values: Vec<Option<str>> }
+
+pub struct Line { name: str, input: Vec<Entry>, agent: Option<str>, json: bool, help: bool }
+
+pub fn values_for(input: Vec<Entry>, key: str) -> Vec<Option<str>> {
+    for entry in input { if entry.key == key { return entry.values.clone() } }
+    []
+}
+
+fn add(mut input: Vec<Entry>, key: str, value: Option<str>) {
+    for i in 0..input.len() {
+        if input[i].key == key {
+            input[i].values.push(value.clone())
+            return
+        }
+    }
+    input.push(Entry { key: key.clone(), values: [value.clone()] })
+}
+
+fn is_switch(commands: Vec<Command>, words: Vec<str>, key: str) -> bool {
+    if key == "json" || key == "help" { return true }
+    if words.len() == 0 { return false }
+    let .Some(command) = find_command(commands, words[0]) else { return false }
+    let .Some(spec) = command.option(key) else { return false }
+    spec.kind == .Flag
+}
+
+fn is_yes_or_no(word: str) -> bool {
+    match std.text.lower(word) {
+        "true" | "false" | "yes" | "no" | "on" | "off" | "0" | "1" => true,
+        _ => false,
+    }
+}
+
+fn means_no(word: str) -> bool {
+    match std.text.lower(word) {
+        "false" | "0" | "no" | "off" => true,
+        _ => false,
+    }
+}
+
+fn switched_on(values: Vec<Option<str>>) -> bool {
+    if values.len() == 0 { return false }
+    match values[values.len() - 1] {
+        .Some(word) => !means_no(word),
+        .None => true,
+    }
+}
+
+fn tail(words: Vec<str>, start: u64) -> Vec<str> { [words[i].clone() for i in start..words.len()] }
+
+fn place(command: Command, words: Vec<str>, mut input: Vec<Entry>) {
+    for i in 0..command.positional.len() {
+        let key = command.positional[i]
+        if i >= words.len() || values_for(input, key).len() > 0 { continue }
+        if i + 1 < command.positional.len() {
+            add(mut input, key, .Some(words[i].clone()))
+            continue
+        }
+        let takes_list = if command.option(key) is .Some(spec) { spec.kind == .List } else { false }
+        if takes_list {
+            for word in tail(words, i) { add(mut input, key, .Some(word.clone())) }
+        } else {
+            add(mut input, key, .Some(std.text.join(tail(words, i), " ")))
+        }
+    }
+}
+
+pub fn parse_line(argv: Vec<str>, commands: Vec<Command>) -> Line {
+    let words: Vec<str> = []
+    let given: Vec<Entry> = []
+    let at = 0u64
+    while at < argv.len() {
+        let arg = argv[at]
+        at += 1
+        if arg == "--" {
+            for word in tail(argv, at) { words.push(word.clone()) }
+            break
+        }
+        if !std.text.starts_with(arg, "--") {
+            words.push(arg.clone())
+            continue
+        }
+        let flag = arg[2..arg.len()]
+        if (try std.text.find(flag, "=")) is .Ok(split) {
+            add(mut given, flag[0..split].clone(), .Some(flag[split + 1..flag.len()].clone()))
+            continue
+        }
+        let takes_next = at < argv.len() && !std.text.starts_with(argv[at], "--") && (!is_switch(commands, words, flag) || is_yes_or_no(argv[at]))
+        if takes_next {
+            add(mut given, flag.clone(), .Some(argv[at].clone()))
+            at += 1
+        } else {
+            add(mut given, flag.clone(), .None)
+        }
+    }
+    let name = if words.len() > 0 { words[0].clone() } else { "" }
+    let input: Vec<Entry> = []
+    for entry in given { if entry.key != "agent" && entry.key != "json" && entry.key != "help" { input.push(entry.clone()) } }
+    if find_command(commands, name) is .Some(command) { place(command, tail(words, 1), mut input) }
+    let agents = values_for(given, "agent")
+    Line {
+        input: input,
+        agent: if agents.len() > 0 { agents[agents.len() - 1].clone() } else { .None },
+        json: switched_on(values_for(given, "json")),
+        help: switched_on(values_for(given, "help")) || name == "help",
+        name: name,
+    }
+}
+
+@derive(Eq, Show)
+pub enum Setting { Text(str), Number(f64), Flag(bool), List(Vec<str>) }
+
+pub struct Settings { names: Vec<str>, values: Vec<Setting> }
+
+fn Settings.find(s: Settings, name: str) -> Option<Setting> {
+    for i in 0..s.names.len() { if s.names[i] == name { return .Some(s.values[i].clone()) } }
+    .None
+}
+
+pub fn Settings.text(s: Settings, name: str) -> Option<str> { if s.find(name) is .Some(.Text(found)) { .Some(found.clone()) } else { .None } }
+
+pub fn Settings.number(s: Settings, name: str) -> Option<f64> { if s.find(name) is .Some(.Number(found)) { .Some(found) } else { .None } }
+
+pub fn Settings.flag(s: Settings, name: str) -> bool { if s.find(name) is .Some(.Flag(found)) { found } else { false } }
+
+pub fn Settings.list(s: Settings, name: str) -> Vec<str> {
+    if s.find(name) is .Some(.List(found)) { return found.clone() }
+    []
+}
+
+fn finite(word: str) -> Option<f64> {
+    let number = std.num.parse_f64(word.trim()) catch { _ => return .None }
+    if number.is_finite() { .Some(number) } else { .None }
+}
+
+fn settle(spec: Spec, values: Vec<Option<str>>) -> Setting fails { hyprhand.Problem } {
+    let last = values[values.len() - 1]
+    match spec.kind {
+        .Flag => .Flag(switched_on(values)),
+        .List => .List([value.clone() ?? "true" for value in values]),
+        .Text => {
+            let .Some(word) = last else { fail hyprhand.problem("--${spec.name} needs a value") }
+            .Text(word.clone())
+        },
+        .Number => {
+            let .Some(word) = last else { fail hyprhand.problem("--${spec.name} must be a number, got true") }
+            let .Some(number) = finite(word) else { fail hyprhand.problem("--${spec.name} must be a number, got ${std.json.encode(word)}") }
+            .Number(number)
+        },
+    }
+}
+
+pub fn settings(command: Command, input: Vec<Entry>) -> Settings fails { hyprhand.Problem } {
+    let out = Settings { names: [], values: [] }
+    for spec in command.options {
+        let values = values_for(input, spec.name)
+        if values.len() == 0 {
+            let .Some(fallback) = spec.fallback else {
+                if !spec.required { continue }
+                fail hyprhand.problem(if command.positional.contains(spec.name) { "Missing <${spec.name}>" } else { "Missing --${spec.name}" })
+            }
+            values.push(.Some(fallback.clone()))
+        }
+        out.names.push(spec.name.clone())
+        out.values.push(settle(spec, values)?)
+    }
+    out
+}
+
+fn padded(text: str, width: u64) -> str {
+    let out = text.clone()
+    for _ in std.num.min(std.text.char_count(text), width)..width { out.push(" ") }
+    out
+}
+
+fn Command.signature(c: Command) -> str {
+    let words: Vec<str> = [c.name.clone()]
+    for key in c.positional {
+        let required = if c.option(key) is .Some(spec) { spec.required } else { false }
+        words.push(if required { "<$key>" } else { "[$key]" })
+    }
+    std.text.join(words, " ")
+}
+
+pub fn overview(commands: Vec<Command>) -> str {
+    let lines: Vec<str> = ["hyprhand: computer use for Hyprland, with one visible cursor per agent", "", "Usage: hyprhand [--agent NAME] <command> [args] [--json]", ""]
+    for command in commands { lines.push("  ${padded(command.signature(), 34)} ${command.summary}") }
+    lines.push("  ${padded("mcp", 34)} Serve all commands over MCP stdio")
+    lines.push("")
+    lines.push("Run \"hyprhand <command> --help\" for its options.")
+    std.text.join(lines, "\n")
+}
+
+pub fn Command.help(c: Command) -> str {
+    let lines: Vec<str> = ["hyprhand ${c.signature()}", c.summary.clone(), ""]
+    for spec in c.options {
+        let notes: Vec<str> = []
+        if spec.required { notes.push("required") }
+        if spec.fallback is .Some(fallback) { notes.push("default $fallback") }
+        match spec.kind {
+            .Text => {},
+            .Number => notes.push("number"),
+            .Flag => notes.push("boolean"),
+            .List => notes.push("array"),
+        }
+        let suffix = if notes.len() > 0 { " (${std.text.join(notes, ", ")})" } else { "" }
+        lines.push("  --${padded(spec.name, 14)} ${spec.about}$suffix")
+    }
+    std.text.join(lines, "\n")
+}

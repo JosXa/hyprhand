@@ -1,0 +1,317 @@
+namespace hyprhand.cli
+
+fn text(name: str, about: str) -> Spec { Spec { name: name.clone(), about: about.clone(), kind: .Text, required: false, fallback: .None } }
+
+fn number(name: str, about: str) -> Spec { Spec { kind: .Number, ..text(name, about) } }
+
+fn flag(name: str, about: str) -> Spec { Spec { kind: .Flag, ..text(name, about) } }
+
+fn list(name: str, about: str) -> Spec { Spec { kind: .List, ..text(name, about) } }
+
+fn Spec.needed(s: Spec) -> Spec { Spec { required: true, ..s.clone() } }
+
+fn Spec.or(s: Spec, fallback: str) -> Spec { Spec { fallback: .Some(fallback.clone()), ..s.clone() } }
+
+pub fn commands() -> Vec<Command> {
+    [
+        Command {
+            name: "do",
+            summary: "Pursue a goal in one window with Jev choosing each next action (fast, cheap); returns a step report",
+            positional: ["goal"],
+            options: [
+                text("goal", "What should be achieved, in plain words; quoted text in it becomes typeable input").needed(),
+                text("in", "Window to work in (default: last used or focused window)"),
+                list("input", "Text the run may type, as value or name=value; repeat for several"),
+                number("steps", "Maximum actions").or("25"),
+                number("min-confidence", "Stop and report when Jev is less sure than this").or("0.4"),
+                flag("dry-run", "Decide one step without acting"),
+            ],
+        },
+        Command {
+            name: "find",
+            summary: "Locate a described control with Jev: accessibility items first, screenshot vision otherwise; eN results stay valid for later commands",
+            positional: ["description"],
+            options: [
+                text("description", "What to find, such as \"the Send button\"").needed(),
+                text("in", "Window to search (default: last used or focused window)"),
+                number("min-confidence", "Stop and report when Jev is less sure than this").or("0.4"),
+            ],
+        },
+        Command {
+            name: "check",
+            summary: "Ask Jev whether a statement about a window is true right now (verdict yes, no, or unsure)",
+            positional: ["statement"],
+            options: [
+                text("statement", "What should be true, such as \"the message was sent\"").needed(),
+                text("in", "Window to look at (default: last used or focused window)"),
+            ],
+        },
+        Command {
+            name: "wait-for",
+            summary: "Repeat a Jev check until the condition holds; fails after --timeout",
+            positional: ["condition"],
+            options: [
+                text("condition", "What to wait for, such as \"the upload finished\"").needed(),
+                text("in", "Window to watch; keeps polling while it does not exist yet"),
+                number("timeout", "Milliseconds before giving up").or("30000"),
+                number("interval", "Milliseconds between checks").or("1000"),
+            ],
+        },
+        Command {
+            name: "observe",
+            summary: "List windows and accessible UI elements with ids, optionally with a screenshot",
+            positional: [],
+            options: [
+                text("window", "Limit to one window (id, class, or title regex)"),
+                flag("all", "Include windows on hidden workspaces"),
+                flag("screenshot", "Capture a screenshot of --window too (needs --window)"),
+                flag("annotated", "Capture a screenshot of --window with element ids drawn on it"),
+                text("region", "Screenshot only x,y,w,h relative to --window"),
+                flag("interactive", "Only list interactive elements"),
+                text("out", "Screenshot path"),
+                text("format", "text or json").or("text"),
+            ],
+        },
+        Command {
+            name: "screenshot",
+            summary: "Capture one window or region, at most 1568 px per side (cursor overlay is hidden)",
+            positional: [],
+            options: [
+                text("window", "Window target"),
+                text("region", "x,y,w,h relative to --window or --in, global without them"),
+                text("in", "Window that --region is relative to, same as --window"),
+                text("out", "Output PNG path"),
+            ],
+        },
+        Command {
+            name: "click",
+            summary: "Click an element (accessibility action first), a window, or x,y",
+            positional: ["target"],
+            options: [
+                text("target", "eN, window id, or x,y"),
+                text("find", "Describe the target instead; Jev picks it from the accessibility tree or the screenshot of --in (or the last used window)"),
+                text("in", "Treat x,y as relative to this window; window that --find searches"),
+                number("min-confidence", "Stop and report when Jev is less sure than this").or("0.4"),
+                text("button", "left, right, middle").or("left"),
+                flag("double", "Double click"),
+                flag("physical", "Skip the accessibility action and use real pointer input"),
+                text("action", "Accessibility action name to invoke"),
+                flag("stay", "Leave focus and pointer at the target (needed for menus that close on focus loss)"),
+                text("label", "Short intent text shown next to this agent's cursor"),
+            ],
+        },
+        Command {
+            name: "move",
+            summary: "Move this agent's cursor to a target (add --physical to also move the real pointer)",
+            positional: ["target"],
+            options: [
+                text("target", "eN, window id, or x,y"),
+                text("find", "Describe the target instead; Jev picks it from the accessibility tree or the screenshot of --in (or the last used window)"),
+                text("in", "Relative window"),
+                number("min-confidence", "Stop and report when Jev is less sure than this").or("0.4"),
+                flag("physical", "Move the real pointer too"),
+                text("label", "Short intent text shown next to this agent's cursor"),
+            ],
+        },
+        Command {
+            name: "drag",
+            summary: "Drag with the real pointer from one target to another",
+            positional: [],
+            options: [
+                text("from", "Source eN, window, or x,y").needed(),
+                text("to", "Destination eN, window, or x,y").needed(),
+                text("in", "Relative window"),
+                number("duration", "Milliseconds").or("700"),
+                text("button", "Mouse button").or("left"),
+                flag("stay", "Keep focus at the target"),
+            ],
+        },
+        Command {
+            name: "type",
+            summary: "Type text: sets accessible text fields directly, otherwise types into the target or last used window",
+            positional: ["text"],
+            options: [
+                text("text", "Text to type").needed(),
+                text("into", "eN text field or window to type into"),
+                text("find", "Describe the text field instead of --into; Jev locates it in --in or the last used window"),
+                text("in", "Window that --find searches"),
+                number("min-confidence", "Stop and report when Jev is less sure than this").or("0.4"),
+                flag("append", "Append to an accessible text field instead of replacing it"),
+                flag("submit", "Press Enter afterwards"),
+                flag("keyboard", "Force real keystrokes even for accessible text fields"),
+                flag("stay", "Keep focus on the target window"),
+            ],
+        },
+        Command {
+            name: "key",
+            summary: "Press key combos such as ctrl+l, Return, alt+F4 in the target or last used window",
+            positional: ["keys"],
+            options: [
+                list("keys", "Key combos").needed(),
+                text("to", "Window or element receiving the keys"),
+                flag("stay", "Keep focus on the target window"),
+                flag("physical", "Press keys on a uinput keyboard with a real hold; games under Wine/Proton ignore the default virtual-keyboard taps"),
+                number("hold", "Hold each combo this many ms (implies --physical; default 80)"),
+            ],
+        },
+        Command {
+            name: "scroll",
+            summary: "Scroll the wheel over a target",
+            positional: ["direction"],
+            options: [
+                text("direction", "up, down, left, right").or("down"),
+                number("amount", "Wheel notches").or("3"),
+                text("at", "eN, window, or x,y (default: last used window)"),
+                text("find", "Describe the area to scroll; Jev locates it"),
+                text("in", "Relative window"),
+                number("min-confidence", "Stop and report when Jev is less sure than this").or("0.4"),
+            ],
+        },
+        Command {
+            name: "set-value",
+            summary: "Set a slider or spin button value through accessibility",
+            positional: ["target", "value"],
+            options: [
+                text("target", "eN"),
+                number("value", "Number").needed(),
+                text("find", "Describe the target instead; Jev picks it from the accessibility tree or the screenshot of --in (or the last used window)"),
+                text("in", "Window that --find searches"),
+                number("min-confidence", "Stop and report when Jev is less sure than this").or("0.4"),
+            ],
+        },
+        Command {
+            name: "read",
+            summary: "Read the live text, states, and value of an element",
+            positional: ["target"],
+            options: [
+                text("target", "eN"),
+                text("find", "Describe the target instead; Jev picks it from the accessibility tree or the screenshot of --in (or the last used window)"),
+                text("in", "Window that --find searches"),
+                number("min-confidence", "Stop and report when Jev is less sure than this").or("0.4"),
+            ],
+        },
+        Command {
+            name: "open-app",
+            summary: "Launch an app (desktop id, binary, or command line) and wait for its window",
+            positional: ["app"],
+            options: [
+                text("app", "Desktop file id or command").needed(),
+                text("wait", "Window class or title regex to wait for"),
+                number("timeout", "Seconds").or("15"),
+            ],
+        },
+        Command {
+            name: "windows",
+            summary: "List windows (visible ones unless --all)",
+            positional: [],
+            options: [
+                flag("all", "Include hidden workspaces"),
+            ],
+        },
+        Command {
+            name: "focus-window",
+            summary: "Focus a window (switches workspace if needed)",
+            positional: ["target"],
+            options: [
+                text("target", "Window id, class, or title regex").needed(),
+            ],
+        },
+        Command {
+            name: "close-window",
+            summary: "Close a window gracefully",
+            positional: ["target"],
+            options: [
+                text("target", "Window id, class, or title regex").needed(),
+            ],
+        },
+        Command {
+            name: "workspace",
+            summary: "Switch to a workspace",
+            positional: ["workspace"],
+            options: [
+                text("workspace", "Workspace id or name").needed(),
+            ],
+        },
+        Command {
+            name: "move-window-workspace",
+            summary: "Move a window to a workspace",
+            positional: ["workspace"],
+            options: [
+                text("workspace", "Workspace id or name").needed(),
+                text("target", "Window"),
+                flag("silent", "Do not follow the window"),
+            ],
+        },
+        Command {
+            name: "dispatch",
+            summary: "Run any Hyprland Lua dispatcher expression, e.g. hl.dsp.window.fullscreen()",
+            positional: ["expression"],
+            options: [
+                text("expression", "Lua dispatcher expression").needed(),
+            ],
+        },
+        Command {
+            name: "active-window",
+            summary: "Show the focused window",
+            positional: [],
+            options: [],
+        },
+        Command {
+            name: "monitors",
+            summary: "List monitors",
+            positional: [],
+            options: [],
+        },
+        Command {
+            name: "workspaces",
+            summary: "List workspaces",
+            positional: [],
+            options: [],
+        },
+        Command {
+            name: "cursor",
+            summary: "Show the real pointer position",
+            positional: [],
+            options: [],
+        },
+        Command {
+            name: "keybindings",
+            summary: "List Hyprland keybindings",
+            positional: [],
+            options: [],
+        },
+        Command {
+            name: "cursors",
+            summary: "Manage agent cursors: list (default), start, stop, forget",
+            positional: ["action"],
+            options: [
+                text("action", "list, start, stop, forget").or("list"),
+            ],
+        },
+        Command {
+            name: "record",
+            summary: "Record the screen with the agent cursors to an mp4: start, stop, status",
+            positional: ["action"],
+            options: [
+                text("action", "start, stop, status").or("status"),
+                text("monitor", "Monitor name to record, such as DP-3"),
+                text("window", "Record the area of this window"),
+                text("region", "Global area x,y,w,h to record"),
+                text("out", "Output file, ~/Videos/hyprhand/<time>-<agent>.mp4 when omitted"),
+                number("fps", "Frames per second").or("30"),
+            ],
+        },
+        Command {
+            name: "doctor",
+            summary: "Check dependencies and session access",
+            positional: [],
+            options: [],
+        },
+        Command {
+            name: "skill-path",
+            summary: "Print the agent skill path",
+            positional: [],
+            options: [],
+        },
+    ]
+}

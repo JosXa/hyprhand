@@ -1,0 +1,43 @@
+namespace hyprhand.capture
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Area { Area { x: x, y: y, w: w, h: h } }
+
+fn box(x: i64, y: i64, w: i64, h: i64) -> hyprhand.hypr.Box { hyprhand.hypr.Box { x: x, y: y, w: w, h: h } }
+
+fn two_monitors() -> Vec<Monitor> {
+    [
+        Monitor { name: "A", x: 0, y: 0, width: 1920, height: 1200, scale: 1.0 },
+        Monitor { name: "B", x: 1920, y: 0, width: 3840, height: 2400, scale: 2.0 },
+    ]
+}
+
+test "a region is x,y,w,h with a size" {
+    assert parse_box("1,2,30,40")? == box(1, 2, 30, 40)
+    assert parse_box(" -5, 2 ,30,40")? == box(-5, 2, 30, 40)
+    for wrong in ["1,2,0,40", "1,2,3", "1,2,3,4,5", "1,x,3,4", ""] { assert (try parse_box(wrong)) is .Err(_) }
+}
+
+test "a capture uses the largest scale of the monitors it touches" {
+    assert output_scale(box(100, 100, 200, 200), two_monitors()) == 1.0
+    assert output_scale(box(1800, 100, 400, 200), two_monitors()) == 2.0
+    assert output_scale(box(9000, 0, 10, 10), two_monitors()) == 1.0
+}
+
+test "a capture is limited in pixels, not in layout units" {
+    assert choose_area(.None, .Some("0,0,1568,1200"), two_monitors())? == box(0, 0, 1568, 1200)
+    assert (try choose_area(.None, .Some("2000,0,1000,500"), two_monitors())) is .Err(_)
+    assert (try choose_area(.None, .None, two_monitors())) is .Err(_)
+}
+
+test "an answer is mapped through padding and crop into window pixels" {
+    let frame = rect(0.25, 0.0, 0.5, 1.0)
+    let crop = rect(100.0, 50.0, 200.0, 100.0)
+    assert answer_to_window(Edges { left: 0.25, right: 0.75, top: 0.0, bottom: 1.0 }, frame, crop) == crop
+    assert answer_to_window(Edges { left: 0.5, right: 0.5, top: 0.5, bottom: 0.5 }, frame, crop) == rect(200.0, 100.0, 0.0, 0.0)
+}
+
+test "zooming grows small targets and stays inside the window" {
+    assert zoom_around(rect(10.0, 10.0, 20.0, 20.0), 900.0, 600.0, 3.0, 420.0) == rect(0.0, 0.0, 420.0, 420.0)
+    assert zoom_around(rect(880.0, 580.0, 20.0, 20.0), 900.0, 600.0, 3.0, 420.0) == rect(480.0, 180.0, 420.0, 420.0)
+    assert zoom_around(rect(0.0, 0.0, 800.0, 500.0), 900.0, 600.0, 3.0, 420.0) == rect(0.0, 0.0, 900.0, 600.0)
+}

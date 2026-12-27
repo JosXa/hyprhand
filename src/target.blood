@@ -1,0 +1,35 @@
+namespace hyprhand.target
+
+@derive(Eq, Show)
+pub enum Reference {
+    Element(str)
+    Point { x: f64, y: f64 }
+    Window(str)
+}
+
+fn is_digits(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for i in 0..text.len() { if text.byte(i) < 48 || text.byte(i) > 57 { return false } }
+    true
+}
+
+fn coordinate(text: str) -> Option<f64> {
+    let digits = text.trim()
+    let unsigned = if std.text.starts_with(digits, "-") { digits[1..digits.len()].clone() } else { digits.clone() }
+    for part in std.text.splitn(unsigned, ".", 2) { if !is_digits(part) { return .None } }
+    (try std.num.parse_f64(digits)).ok()
+}
+
+fn point(text: str) -> Option<Reference> {
+    let parts = std.text.split(text, ",")
+    if parts.len() != 2 { return .None }
+    let .Some(x) = coordinate(parts[0]) else { return .None }
+    let .Some(y) = coordinate(parts[1]) else { return .None }
+    .Some(.Point { x: x, y: y })
+}
+
+pub fn parse_reference(text: str) -> Reference fails { hyprhand.Problem } {
+    if text == "" { fail hyprhand.problem("A target is required: eN, a window id, or x,y") }
+    if text.byte(0) == 101 && is_digits(text[1..text.len()]) { return .Element(text.clone()) }
+    point(text) ?? .Window(text.clone())
+}
