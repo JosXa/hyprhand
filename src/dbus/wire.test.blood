@@ -1,6 +1,6 @@
 namespace hyprhand.dbus
 
-const GLIB_REPLY: str = "6c0201016000000005000000200000000801670012796e7169787464626128736f2976617473670005017500090000000700feff0300000090eefeff00000000000efad5feffffff0900000000000000000000000000f83f0100000015000000040000003a312e3400000000040000002f612f6200016900ffffffff00000000070000006772c3bcc39f650002617300"
+const GLIB_REPLY: str = "6c0201017000000005000000280000000801670014796e7169787464626128736f29766174736761740000000000000005017500090000000700feff0300000090eefeff00000000000efad5feffffff0900000000000000000000000000f83f0100000015000000040000003a312e3400000000040000002f612f6200016900ffffffff00000000070000006772c3bcc39f65000261730008000000000000000500000000000000"
 
 fn unhex(text: str) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -20,6 +20,7 @@ fn sample() -> Vec<Value> {
         .List { element: "t", items: [] },
         .Str("grüße"),
         .Signature("as"),
+        .List { element: "t", items: [.U64(5)] },
     ]
 }
 
@@ -30,7 +31,7 @@ test "values are laid out exactly as GLib lays them out" {
     let ours = method("Do", sample()).encode(9)
     let start = open(ours.view_of())?.body_at
     let body_length = ours.len() - start
-    assert body_length == 96
+    assert body_length == 112
     for i in 0..body_length { assert ours[start + i] == glib[glib.len() - body_length + i] }
 }
 
