@@ -1,0 +1,76 @@
+namespace hyprhand.screen
+
+fn window(id: str, address: str, pid: u64, rank: i64) -> hyprhand.hypr.Window {
+    hyprhand.hypr.Window {
+        id: id.clone(), address: address.clone(), app: "org.kde.dolphin", title: "Home", pid: pid, bounds: hyprhand.Box { x: 0, y: 0, w: 900, h: 600 },
+        workspace: "4", workspace_id: .Some(4), floating: false, pinned: false, visible: true, focused: false, xwayland: false, focus_rank: rank,
+    }
+}
+
+fn element(id: str, role: str, name: str, x: i64, y: i64, w: i64, h: i64) -> hyprhand.a11y.Element {
+    hyprhand.a11y.Element {
+        id: id.clone(), role: role.clone(), name: name.clone(), path: [0], bounds: hyprhand.Box { x: x, y: y, w: w, h: h }, interactive: role != "label",
+        description: .None, actions: [], states: [], text: .None, value: .None, window: "w1", pid: 10,
+    }
+}
+
+test "items keep the first tooltip line, show field content and name row mates of duplicate labels" {
+    let display = hyprhand.a11y.Element { text: .Some("408"), states: ["editable", "focused"], ..element("e2", "text", "Display", 0, 50, 400, 40) }
+    let items = screen_items([
+        element("e1", "toggle button", "Paintbrush\nShortcut key: B", 0, 0, 40, 40),
+        display,
+        element("e3", "push button", "Delete", 500, 300, 60, 20),
+        element("e4", "label", "invoice.pdf", 100, 300, 200, 20),
+        element("e5", "push button", "Delete", 500, 400, 60, 20),
+        element("e6", "label", "notes.txt", 100, 400, 200, 20),
+    ], hyprhand.Box { x: 0, y: 0, w: 900, h: 600 })
+    assert [item.key.clone() for item in items] == ["e1", "e2", "e4", "e3", "e6", "e5"]
+    assert items[0].criterion == "toggle button \"Paintbrush\" (top-left)"
+    assert items[1].criterion == "text \"Display\" (top-left; contains \"408\"; focused)"
+    assert items[3].criterion == "push button \"Delete\" (middle-center; in the row of \"invoice.pdf\")" || items[3].criterion == "push button \"Delete\" (center; in the row of \"invoice.pdf\")"
+    assert std.text.contains(items[5].criterion, "in the row of \"notes.txt\"")
+}
+
+test "a slider shows its number" {
+    let volume = hyprhand.a11y.Element { value: .Some(hyprhand.a11y.Range { current: 40.0, min: 0.0, max: 100.0 }), ..element("e1", "slider", "Volume", 0, 0, 100, 20) }
+    let items = screen_items([volume, element("e2", "push button", "", 0, 50, 20, 20)], hyprhand.Box { x: 0, y: 0, w: 900, h: 600 })
+    assert items[0].criterion == "slider \"Volume\" (top-left; value \"40\")"
+    assert items[1].criterion == "push button \"(unlabeled)\" (top-left)"
+}
+
+test "a screen signature follows the items and the picture" {
+    let items = screen_items([element("e1", "push button", "OK", 0, 0, 40, 40)], hyprhand.Box { x: 0, y: 0, w: 900, h: 600 })
+    assert signature(items, .None).len() == 16
+    assert signature(items, .None) == signature(items, .None)
+    assert signature(items, .None) != signature([], .None)
+    assert signature(items, .None) != signature(items, .Some([1]))
+}
+
+test "work follows a dialog of the same app on the same workspace" {
+    let main = window("w1", "0x1", 10, 1)
+    let windows: Vec<hyprhand.hypr.Window> = [main.clone(), window("w2", "0x2", 10, 0), window("w3", "0x3", 99, 2)]
+    let .Some(front) = frontmost_sibling(main, windows) else { assert false; return }
+    let .Some(other) = frontmost_sibling(windows[2], windows) else { assert false; return }
+    assert front.id == "w2"
+    assert other.id == "w3"
+}
+
+test "a dialog on another workspace is moved and centered over its app" {
+    let main = hyprhand.hypr.Window { workspace: "6", workspace_id: .Some(6), bounds: hyprhand.Box { x: 1000, y: 0, w: 900, h: 1000 }, ..window("w1", "0x1", 10, 1) }
+    let dialog = hyprhand.hypr.Window { floating: true, workspace: "1", workspace_id: .Some(1), bounds: hyprhand.Box { x: 10, y: 10, w: 400, h: 500 }, ..window("w2", "0x2", 10, 3) }
+    let pip = hyprhand.hypr.Window { floating: true, pinned: true, workspace: "1", workspace_id: .Some(1), ..window("w4", "0x4", 10, 2) }
+    assert gathering_moves(main, [main.clone(), dialog.clone(), pip]) == [
+        "hl.dsp.window.move({ workspace = \"6\", follow = false, window = \"address:0x2\" })",
+        "hl.dsp.window.move({ x = 1250, y = 250, window = \"address:0x2\" })",
+    ]
+    let gathered = hyprhand.hypr.Window { workspace: "6", ..dialog.clone() }
+    let .Some(front) = frontmost_sibling(main, [main.clone(), gathered]) else { assert false; return }
+    assert front.id == "w2"
+}
+
+test "workspaces without a number are addressed by name" {
+    let on_scratchpad = hyprhand.hypr.Window { workspace: "special:chats", workspace_id: .None, ..window("w1", "0x1", 10, 1) }
+    let on_named = hyprhand.hypr.Window { workspace: "work", workspace_id: .None, ..window("w1", "0x1", 10, 1) }
+    assert on_scratchpad.workspace_selector() == "special:chats"
+    assert on_named.workspace_selector() == "name:work"
+}

@@ -1,0 +1,6 @@
+namespace hyprhand
+
+pub fn plain_number(x: f64) -> str {
+    let whole = x.to_i64()
+    if whole.to_f64() == x { "$whole" } else { "$x" }
+}

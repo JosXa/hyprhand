@@ -109,11 +109,11 @@ pub fn Node.states(n: Node) -> States needs { Desktop } {
     States { bits: bits }
 }
 
-pub fn Node.extents(n: Node) -> Option<Rect> needs { Desktop } {
+pub fn Node.extents(n: Node) -> Option<hyprhand.Box> needs { Desktop } {
     let .Some(found) = n.ask("Component", "GetExtents", [.U32(1)]) else { return .None }
     let sides = found.items()
     if hyprhand.dbus.signature_of(sides) != "iiii" { return .None }
-    .Some(Rect { x: sides[0].as_i64() ?? 0, y: sides[1].as_i64() ?? 0, w: sides[2].as_i64() ?? 0, h: sides[3].as_i64() ?? 0 })
+    .Some(hyprhand.Box { x: sides[0].as_i64() ?? 0, y: sides[1].as_i64() ?? 0, w: sides[2].as_i64() ?? 0, h: sides[3].as_i64() ?? 0 })
 }
 
 pub fn Node.actions(n: Node) -> Vec<str> needs { Desktop } {

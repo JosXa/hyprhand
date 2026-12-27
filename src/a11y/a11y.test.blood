@@ -48,7 +48,7 @@ layer Desktop.Notes: Desktop {
     }
 }
 
-fn notes_window(title: str) -> Window { Window { id: "w1234", pid: 77, title: title.clone(), bounds: Rect { x: 1000, y: 40, w: 400, h: 300 } } }
+fn notes_window(title: str) -> Window { Window { id: "w1234", pid: 77, title: title.clone(), bounds: hyprhand.Box { x: 1000, y: 40, w: 400, h: 300 } } }
 
 test "a window lists only what the user can see, in desktop coordinates" {
     provide { Desktop.Notes, std.sys.MemFs, std.sys.Clock.Test } {
@@ -56,7 +56,7 @@ test "a window lists only what the user can see, in desktop coordinates" {
         assert tree.accessible_windows.len() == 1
         assert tree.elements.len() == 2
         assert tree.elements[0].name == "Save"
-        assert tree.elements[0].bounds == Rect { x: 1010, y: 50, w: 80, h: 24 }
+        assert tree.elements[0].bounds == hyprhand.Box { x: 1010, y: 50, w: 80, h: 24 }
         assert tree.elements[0].interactive
         assert tree.elements[1].text == .Some("hello")
         assert tree.elements[1].path == [0, 3]
@@ -79,7 +79,7 @@ test "selecting a list item is not mistaken for opening it" {
     assert choose_action(["select"], "combo box", .None) == .Some(0)
 }
 
-fn top(title: str, w: i64, active: bool) -> TopLevel { TopLevel { pid: 77, index: 0, node: root(), title: title.clone(), bounds: Rect { x: 0, y: 0, w: w, h: 300 }, active: active } }
+fn top(title: str, w: i64, active: bool) -> TopLevel { TopLevel { pid: 77, index: 0, node: root(), title: title.clone(), bounds: hyprhand.Box { x: 0, y: 0, w: w, h: 300 }, active: active } }
 
 test "a window is matched by title, then by size and focus" {
     let window = notes_window(" Notes")

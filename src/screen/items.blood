@@ -1,0 +1,115 @@
+namespace hyprhand.screen
+
+const ITEM_LIMIT: u64 = 250
+const ROW_MATES: u64 = 3
+
+pub struct Item { key: str, label: str, criterion: str, element: hyprhand.a11y.Element }
+
+pub fn is_text_field(element: hyprhand.a11y.Element) -> bool {
+    match element.role {
+        "entry" | "password text" | "text" | "terminal" | "editbar" | "paragraph" | "combo box" => true,
+        _ => element.states.contains("editable"),
+    }
+}
+
+fn shown_value(element: hyprhand.a11y.Element) -> Option<str> { if element.value is .Some(value) { .Some(hyprhand.plain_number(value.current)) } else { .None } }
+
+pub fn field_content(element: hyprhand.a11y.Element) -> Option<str> {
+    if !is_text_field(element) { return .None }
+    let content = element.text.clone() ?? shown_value(element) ?? ""
+    if content == "" { .None } else { .Some(hyprhand.a11y.clip(content, 120)) }
+}
+
+fn label(element: hyprhand.a11y.Element) -> str {
+    let words = element.name.clone()
+    if words == "" && !is_text_field(element) { words = shown_value(element) ?? element.text.clone() ?? "" }
+    hyprhand.a11y.clip(std.text.split(words, "\n")[0].trim(), 80)
+}
+
+fn third(center: i64, size: i64, first: str, second: str, last: str) -> str {
+    if center * 3 < size * 2 { first.clone() } else if center * 3 < size * 4 { second.clone() } else { last.clone() }
+}
+
+fn part_of_window(box: hyprhand.Box, window: hyprhand.Box) -> str {
+    let vertical = third((box.y - window.y) * 2 + box.h, window.h, "top", "middle", "bottom")
+    let horizontal = third((box.x - window.x) * 2 + box.w, window.w, "left", "center", "right")
+    if vertical == "middle" && horizontal == "center" { "center" } else { "$vertical-$horizontal" }
+}
+
+struct Labelled { label: str, element: hyprhand.a11y.Element }
+
+fn same_row(a: hyprhand.Box, b: hyprhand.Box) -> bool {
+    let gap = (b.y * 2 + b.h) - (a.y * 2 + a.h)
+    std.num.max(gap, -gap) < std.num.max(2i64, a.h)
+}
+
+fn row_mates(items: Vec<Labelled>, at: u64) -> Vec<str> {
+    let twins = [i for i in 0..items.len() if items[i].label == items[at].label]
+    if twins.len() < 2 { return [] }
+    let row = [items[i].clone() for i in 0..items.len() if i != at && items[i].label != "" && same_row(items[at].element.bounds, items[i].element.bounds)]
+    std.sort.sort_by_key(mut row, { item => item.element.bounds.x })
+    [row[i].label.clone() for i in 0..std.num.min(row.len(), ROW_MATES)]
+}
+
+fn criterion(item: Labelled, mates: Vec<str>, window: hyprhand.Box) -> str {
+    let details: Vec<str> = [part_of_window(item.element.bounds, window)]
+    let content = field_content(item.element)
+    if content is .Some(text) { details.push("contains ${std.json.encode(text)}") }
+    if content is .None { if shown_value(item.element) is .Some(value) { if value != item.label { details.push("value ${std.json.encode(value)}") } } }
+    let flags = [state.clone() for state in item.element.states if state == "focused" || state == "checked" || state == "selected" || state == "pressed" || state == "expanded"]
+    if flags.len() > 0 { details.push(std.text.join(flags, ", ")) }
+    if mates.len() > 0 { details.push("in the row of ${std.text.join([std.json.encode(mate) for mate in mates], ", ")}") }
+    let name = if item.label == "" { "(unlabeled)" } else { item.label.clone() }
+    "${item.element.role} ${std.json.encode(name)} (${std.text.join(details, "; ")})"
+}
+
+pub fn screen_items(elements: Vec<hyprhand.a11y.Element>, window: hyprhand.Box) -> Vec<Item> {
+    let labelled = [Labelled { label: label(e), element: e.clone() } for e in elements if e.interactive || label(e) != "" || field_content(e) is .Some(_)]
+    if labelled.len() > ITEM_LIMIT {
+        let interactive = [item.clone() for item in labelled if item.element.interactive]
+        labelled = [interactive[i].clone() for i in 0..std.num.min(interactive.len(), ITEM_LIMIT)]
+    }
+    std.sort.sort_by_key(mut labelled, { item => (item.element.bounds.y, item.element.bounds.x) })
+    let items: Vec<Item> = []
+    for i in 0..labelled.len() {
+        let item = labelled[i]
+        items.push(Item { key: item.element.id.clone(), label: item.label.clone(), criterion: criterion(item, row_mates(labelled, i), window), element: item.element.clone() })
+    }
+    items
+}
+
+pub fn signature(items: Vec<Item>, picture: Option<Vec<u8>>) -> str {
+    let hash = std.crypto.Sha1.new()
+    if picture is .Some(bytes) { hash.update(bytes) }
+    for item in items {
+        let box = item.element.bounds
+        hash.update("${item.criterion}|${box.x},${box.y},${box.w},${box.h}\n")
+    }
+    let digest = hash.finish()
+    let out = ""
+    for i in 0u64..8 { out.push(std.text.fmt_hex_u64(digest[i].to_u64(), 2)) }
+    out
+}
+
+pub fn gathering_moves(window: hyprhand.hypr.Window, windows: Vec<hyprhand.hypr.Window>) -> Vec<str> {
+    let moves: Vec<str> = []
+    for stray in windows {
+        if stray.pid != window.pid || !stray.floating || stray.pinned || stray.workspace == window.workspace { continue }
+        let target = hyprhand.hypr.quoted("address:${stray.address}")
+        let x = window.bounds.x + (window.bounds.w - stray.bounds.w) / 2
+        let y = window.bounds.y + (window.bounds.h - stray.bounds.h) / 2
+        moves.push("hl.dsp.window.move({ workspace = ${hyprhand.hypr.quoted(window.workspace_selector())}, follow = false, window = $target })")
+        moves.push("hl.dsp.window.move({ x = $x, y = $y, window = $target })")
+    }
+    moves
+}
+
+pub fn frontmost_sibling(window: hyprhand.hypr.Window, windows: Vec<hyprhand.hypr.Window>) -> Option<hyprhand.hypr.Window> {
+    let best: Option<hyprhand.hypr.Window> = .None
+    for candidate in windows {
+        if candidate.pid != window.pid || candidate.workspace != window.workspace { continue }
+        let better = if best is .Some(b) { (candidate.floating && !b.floating) || (candidate.floating == b.floating && candidate.focus_rank < b.focus_rank) } else { true }
+        if better { best = .Some(candidate.clone()) }
+    }
+    best
+}

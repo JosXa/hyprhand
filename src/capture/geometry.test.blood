@@ -2,7 +2,7 @@ namespace hyprhand.capture
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Area { Area { x: x, y: y, w: w, h: h } }
 
-fn box(x: i64, y: i64, w: i64, h: i64) -> hyprhand.hypr.Box { hyprhand.hypr.Box { x: x, y: y, w: w, h: h } }
+fn box(x: i64, y: i64, w: i64, h: i64) -> hyprhand.Box { hyprhand.Box { x: x, y: y, w: w, h: h } }
 
 fn two_monitors() -> Vec<Monitor> {
     [

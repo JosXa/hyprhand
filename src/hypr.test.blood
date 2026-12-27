@@ -1,0 +1,25 @@
+namespace hyprhand.hypr
+
+layer Compositor.Scratchpad: Compositor needs {} {
+    fn ask(request: str) -> str fails { hyprhand.Problem } { scratchpad_answer(request) }
+}
+
+fn scratchpad_answer(request: str) -> str {
+    match request {
+        "j/monitors" => r##"[{"activeWorkspace":{"name":"work"},"specialWorkspace":{"name":"special:pad"}}]"##.clone(),
+        "j/activewindow" => "{}".clone(),
+        _ => r##"[
+            {"address":"0xaaaa0001","mapped":true,"class":"open","at":[0,0],"size":[9,9],"workspace":{"name":"special:pad"}},
+            {"address":"0xaaaa0002","mapped":true,"class":"shut","at":[0,0],"size":[9,9],"workspace":{"name":"special:chats"}},
+            {"address":"0xaaaa0003","mapped":true,"class":"named","at":[0,0],"size":[9,9],"workspace":{"name":"work"}},
+            {"address":"0xaaaa0004","mapped":true,"class":"away","at":[0,0],"size":[9,9],"workspace":{"id":4,"name":"4"}}
+        ]"##.clone(),
+    }
+}
+
+test "windows on an open scratchpad or a named workspace are visible" {
+    provide { Compositor.Scratchpad } {
+        assert [w.app.clone() for w in list_windows(false)?] == ["open", "named"]
+        assert list_windows(true)?.len() == 4
+    }
+}

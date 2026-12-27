@@ -1,9 +1,6 @@
 namespace hyprhand.a11y
 
-@derive(Copy, Eq)
-pub struct Rect { x: i64, y: i64, w: i64, h: i64 }
-
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Range { current: f64, min: f64, max: f64 }
 
 @derive(Copy)
@@ -79,24 +76,31 @@ pub fn States.names(s: States) -> Vec<str> {
     names
 }
 
-pub struct Window { id: str, pid: u64, title: str, bounds: Rect }
+pub struct Window { id: str, pid: u64, title: str, bounds: hyprhand.Box }
 
+@derive(std.Json)
 pub struct Element {
+    id: str
     role: str
     name: str
     path: Vec<u64>
-    bounds: Rect
+    bounds: hyprhand.Box
     interactive: bool
+    @std.Json(omit_empty: true)
     description: Option<str>
+    @std.Json(omit_empty: true)
     actions: Vec<str>
+    @std.Json(omit_empty: true)
     states: Vec<str>
+    @std.Json(omit_empty: true)
     text: Option<str>
+    @std.Json(omit_empty: true)
     value: Option<Range>
     window: str
     pid: u64
 }
 
-pub struct TopLevel { pid: u64, index: u64, node: Node, title: str, bounds: Rect, active: bool }
+pub struct TopLevel { pid: u64, index: u64, node: Node, title: str, bounds: hyprhand.Box, active: bool }
 
 pub struct Tree { elements: Vec<Element>, accessible_windows: Vec<str>, truncated: bool }
 
@@ -160,7 +164,7 @@ pub fn match_top_level(window: Window, candidates: Vec<TopLevel>) -> Option<u64>
     sized
 }
 
-fn describe(node: Node, path: Vec<u64>, window: Window, pid: u64, root: Rect, states: States, role: str) -> Option<Element> needs { Desktop } {
+fn describe(node: Node, path: Vec<u64>, window: Window, pid: u64, root: hyprhand.Box, states: States, role: str) -> Option<Element> needs { Desktop } {
     let .Some(bounds) = node.extents() else { return .None }
     if bounds.w <= 0 || bounds.h <= 0 || bounds.x + bounds.w <= 0 || bounds.y + bounds.h <= 0 || bounds.x >= root.w || bounds.y >= root.h { return .None }
     let name = node.text_property("Name")
@@ -173,11 +177,12 @@ fn describe(node: Node, path: Vec<u64>, window: Window, pid: u64, root: Rect, st
     if !interactive && name == "" { return .None }
     let text: Option<str> = if holds_text(role) || states.has(EDITABLE) { node.text() } else { .None }
     .Some(Element {
+        id: "",
         role: role.clone(),
         description: if described == "" || described == name { .None } else { .Some(clip(described, 200)) },
         name: name,
         path: path.clone(),
-        bounds: Rect { x: window.bounds.x + bounds.x, y: window.bounds.y + bounds.y, w: bounds.w, h: bounds.h },
+        bounds: hyprhand.Box { x: window.bounds.x + bounds.x, y: window.bounds.y + bounds.y, w: bounds.w, h: bounds.h },
         interactive: interactive,
         actions: actions,
         states: states.shown_names(),

@@ -22,22 +22,17 @@ pub layer Compositor.Live(path: str): Compositor needs { std.sys.Unix, std.sys.N
     fn ask(request: str) -> str fails { hyprhand.Problem } { exchange(path, request)? }
 }
 
-@derive(Copy, Eq, Show)
-pub struct Box { x: i64, y: i64, w: i64, h: i64 }
-
-pub fn Box.center(b: Box) -> (i64, i64) { (b.x + b.w / 2, b.y + b.h / 2) }
-
-pub fn Box.contains(b: Box, x: i64, y: i64) -> bool { x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h }
-
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct Window {
     id: str
     address: str
     app: str
     title: str
     pid: u64
-    bounds: Box
+    bounds: hyprhand.Box
     workspace: str
-    workspace_id: i64
+    workspace_id: Option<i64>
     floating: bool
     pinned: bool
     visible: bool
@@ -130,11 +125,11 @@ fn pair(v: std.json.Value, name: str) -> (i64, i64) {
 }
 
 pub fn list_windows(all: bool) -> Vec<Window> needs { Compositor } fails { hyprhand.Problem } {
-    let shown: Vec<i64> = []
+    let shown: Vec<str> = []
     for m in items_of(query("monitors")?) {
-        shown.push(number_of(field(m, "activeWorkspace"), "id"))
-        let special = number_of(field(m, "specialWorkspace"), "id")
-        if special != 0 { shown.push(special) }
+        for space in [text_of(field(m, "activeWorkspace"), "name"), text_of(field(m, "specialWorkspace"), "name")] {
+            if space != "" { shown.push(space.clone()) }
+        }
     }
     let focused = focused_address()? ?? ""
     let windows: Vec<Window> = []
@@ -144,20 +139,25 @@ pub fn list_windows(all: bool) -> Vec<Window> needs { Compositor } fails { hyprh
         if !flag_of(c, "mapped") || flag_of(c, "hidden") || w <= 1 || h <= 1 { continue }
         let address = text_of(c, "address")
         let space = field(c, "workspace")
-        let visible = shown.contains(number_of(space, "id"))
+        let visible = shown.contains(text_of(space, "name"))
         if !all && !visible { continue }
         let class = text_of(c, "class")
         windows.push(Window {
             id: "w${address[std.num.max(address.len(), 4) - 4..address.len()]}", address: address.clone(),
             app: if class != "" { class } else { text_of(c, "initialClass") }, title: text_of(c, "title"),
-            pid: number_of(c, "pid").to_u64(), bounds: Box { x: x, y: y, w: w, h: h },
-            workspace: text_of(space, "name"), workspace_id: number_of(space, "id"),
+            pid: number_of(c, "pid").to_u64(), bounds: hyprhand.Box { x: x, y: y, w: w, h: h },
+            workspace: text_of(space, "name"), workspace_id: field(space, "id").as_i64(),
             floating: flag_of(c, "floating"), pinned: flag_of(c, "pinned"), visible: visible, focused: address == focused,
             xwayland: flag_of(c, "xwayland"), focus_rank: number_of(c, "focusHistoryID"),
         })
     }
     std.sort.sort_by_key(mut windows, { w => w.focus_rank })
     windows
+}
+
+pub fn Window.workspace_selector(w: Window) -> str {
+    if w.workspace_id is .Some(id) { return "$id" }
+    if std.text.starts_with(w.workspace, "special:") { w.workspace.clone() } else { "name:${w.workspace}" }
 }
 
 fn prefer_visible(windows: Vec<Window>) -> Option<Window> {

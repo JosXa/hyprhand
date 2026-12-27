@@ -10,7 +10,7 @@ pub struct Edges { top: f64, bottom: f64, left: f64, right: f64 }
 
 pub struct Monitor { name: str, x: i64, y: i64, width: i64, height: i64, scale: f64 }
 
-pub fn parse_box(text: str) -> hyprhand.hypr.Box fails { hyprhand.Problem } {
+pub fn parse_box(text: str) -> hyprhand.Box fails { hyprhand.Problem } {
     let sides: Vec<i64> = []
     for part in std.text.split(text, ",") {
         let side = std.num.parse_f64(part.trim()) catch { _ => break }
@@ -20,10 +20,10 @@ pub fn parse_box(text: str) -> hyprhand.hypr.Box fails { hyprhand.Problem } {
     if std.text.split(text, ",").len() != 4 || sides.len() != 4 || sides[2] <= 0 || sides[3] <= 0 {
         fail hyprhand.problem("Invalid region \"$text\"; expected x,y,w,h")
     }
-    hyprhand.hypr.Box { x: sides[0], y: sides[1], w: sides[2], h: sides[3] }
+    hyprhand.Box { x: sides[0], y: sides[1], w: sides[2], h: sides[3] }
 }
 
-pub fn output_scale(box: hyprhand.hypr.Box, monitors: Vec<Monitor>) -> f64 {
+pub fn output_scale(box: hyprhand.Box, monitors: Vec<Monitor>) -> f64 {
     let largest: Option<f64> = .None
     for m in monitors {
         let right = m.x.to_f64() + m.width.to_f64() / m.scale
@@ -34,12 +34,12 @@ pub fn output_scale(box: hyprhand.hypr.Box, monitors: Vec<Monitor>) -> f64 {
     largest ?? 1.0
 }
 
-pub fn choose_area(window: Option<hyprhand.hypr.Window>, part: Option<str>, monitors: Vec<Monitor>) -> hyprhand.hypr.Box fails { hyprhand.Problem } {
+pub fn choose_area(window: Option<hyprhand.hypr.Window>, part: Option<str>, monitors: Vec<Monitor>) -> hyprhand.Box fails { hyprhand.Problem } {
     let box = match part {
         .Some(text) => {
             let inner = parse_box(text)?
             match window {
-                .Some(w) => hyprhand.hypr.Box { x: w.bounds.x + inner.x, y: w.bounds.y + inner.y, ..inner },
+                .Some(w) => hyprhand.Box { x: w.bounds.x + inner.x, y: w.bounds.y + inner.y, ..inner },
                 .None => inner,
             }
         },

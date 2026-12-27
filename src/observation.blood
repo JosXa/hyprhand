@@ -1,0 +1,62 @@
+namespace hyprhand.observation
+
+@derive(std.Json)
+pub struct Shot { path: str, origin: Vec<i64>, size: Vec<i64>, scale: f64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Observation {
+    agent: str
+    taken_at: str
+    windows: Vec<hyprhand.hypr.Window>
+    accessible_windows: Vec<str>
+    truncated: bool
+    elements: Vec<hyprhand.a11y.Element>
+    @std.Json(omit_empty: true)
+    screenshot: Option<Shot>
+}
+
+pub fn numbered(elements: Vec<hyprhand.a11y.Element>, interactive_only: bool) -> Vec<hyprhand.a11y.Element> {
+    let kept: Vec<hyprhand.a11y.Element> = []
+    for element in elements {
+        if interactive_only && !element.interactive { continue }
+        kept.push(hyprhand.a11y.Element { id: "e${kept.len() + 1}", ..element.clone() })
+    }
+    kept
+}
+
+pub fn Observation.element(o: Observation, id: str) -> Option<hyprhand.a11y.Element> {
+    for element in o.elements { if element.id == id { return .Some(element.clone()) } }
+    .None
+}
+
+fn listed(box: hyprhand.Box) -> str { "${box.x},${box.y},${box.w},${box.h}" }
+
+fn window_line(window: hyprhand.hypr.Window, accessible: bool) -> str {
+    let marks: Vec<str> = []
+    if window.focused { marks.push("focused") }
+    if !window.visible { marks.push("hidden") }
+    if window.visible && !accessible { marks.push("no-a11y") }
+    let suffix = if marks.len() > 0 { " [${std.text.join(marks, " ")}]" } else { "" }
+    "${window.id} ${window.app} \"${window.title}\" ws:${window.workspace} @${listed(window.bounds)}$suffix"
+}
+
+fn element_line(element: hyprhand.a11y.Element) -> str {
+    let details: Vec<str> = []
+    if element.states.len() > 0 { details.push(std.text.join(element.states, " ")) }
+    if element.text is .Some(text) { if text != element.name { details.push("text=\"${hyprhand.a11y.clip(text, 80)}\"") } }
+    if element.value is .Some(value) { details.push("value=${hyprhand.plain_number(value.current)}") }
+    let suffix = if details.len() > 0 { " (${std.text.join(details, "; ")})" } else { "" }
+    "  ${element.id} ${element.role} \"${element.name}\" @${listed(element.bounds)}$suffix"
+}
+
+pub fn Observation.describe(o: Observation) -> str {
+    let lines: Vec<str> = []
+    for window in o.windows {
+        lines.push(window_line(window, o.accessible_windows.contains(window.id)))
+        for element in o.elements { if element.window == window.id { lines.push(element_line(element)) } }
+    }
+    if o.truncated { lines.push("(element tree truncated; observe a single window with --window for more)") }
+    if o.screenshot is .Some(shot) { lines.push("screenshot: ${shot.path} origin=${shot.origin[0]},${shot.origin[1]} scale=${hyprhand.plain_number(shot.scale)}") }
+    std.text.join(lines, "\n")
+}
