@@ -37,6 +37,8 @@ pub fn Desk.settle_layout(d: Desk) needs { std.sys.Fs, std.sys.Clock } {
 
 fn Grip.take(g: Grip) needs { std.sys.Clock, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     let .Some(window) = g.window else { return }
+    let .Some(now) = window.found_in(hyprhand.hypr.list_windows(true)?) else { fail hyprhand.no_window("The window ${window.id} is gone, so nothing was sent; run observe again") }
+    if !g.keyboard && now.bounds != window.bounds { fail hyprhand.problem("The window ${window.id} moved, so nothing was sent; run observe again") }
     if window.visible && !g.keyboard { return }
     hyprhand.hypr.focus(window.address)?
     pause(if window.visible { 60 } else { 120 })

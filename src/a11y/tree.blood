@@ -308,6 +308,7 @@ pub fn dump(windows: Vec<Window>) -> Tree needs { Desktop, std.sys.Fs, std.sys.C
         tree.accessible_windows.push(window.id.clone())
         walk(window, top, deadline, mut tree)
     }
+    let _ = count_apps()?
     tree
 }
 
@@ -318,5 +319,6 @@ pub fn resolve(pid: u64, path: Vec<u64>, role: str, name: str) -> Option<Node> n
         for index in path { node = if node is .Some(parent) { parent.child(index) } else { .None } }
         if node is .Some(found) { if found.role() == role && found.text_property("Name") == name { return .Some(found) } }
     }
+    let _ = count_apps()?
     .None
 }

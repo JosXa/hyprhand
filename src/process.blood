@@ -13,11 +13,11 @@ pub fn parse_stat(stat: str) -> Option<Process> {
     .Some(Process { pid: pid.to_u64(), parent: parent.to_u64(), name: stat[open + 1..stat.len() - tail.len() - 1].clone() })
 }
 
-pub fn parent() -> Option<u64> needs { std.sys.Fs } {
-    let stat = std.sys.Fs.read_text("/proc/self/stat") catch { _ => return .None }
-    let .Some(process) = parse_stat(stat) else { return .None }
-    .Some(process.parent)
-}
+fn myself() -> Option<Process> needs { std.sys.Fs } { parse_stat(std.sys.Fs.read_text("/proc/self/stat") catch { _ => return .None }) }
+
+pub fn parent() -> Option<u64> needs { std.sys.Fs } { if myself() is .Some(process) { .Some(process.parent) } else { .None } }
+
+pub fn own_pid() -> u64 needs { std.sys.Fs } { if myself() is .Some(process) { process.pid } else { 0 } }
 
 const REPLACED: str = " (deleted)"
 

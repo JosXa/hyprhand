@@ -63,7 +63,9 @@ fn Call.observe(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
 fn Call.screenshot(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
     let windows = hyprhand.hypr.list_windows(true)?
     let base: Option<hyprhand.hypr.Window> = .None
-    if c.given.text("in") is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) } else if c.given.text("window") is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) }
+    let named = c.given.text("in")
+    if named is .None { named = c.given.text("window") }
+    if named is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) }
     let area = hyprhand.capture.choose_area(base, c.given.text("region"), hyprhand.hypr.list_monitors()?)?
     let shot = c.me.shoot(area, c.given.text("out"), [])?
     .Data(hyprhand.json.object([("path", hyprhand.json.words(shot.path)), ("origin", hyprhand.json.place(area.x, area.y)), ("size", hyprhand.json.place(area.w, area.h))]))
@@ -87,7 +89,7 @@ fn Call.press(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
     for words in c.given.list("keys") { for combo in std.text.split_whitespace(words) { combos.push(combo.clone()) } }
     let target: Option<hyprhand.target.Aim> = if c.given.text("to") is .Some(to) { .Some(c.me.aim(to, .None)?) } else { .None }
     let hold: Option<i64> = if c.given.number("hold") is .Some(millis) && millis > 0.0 { .Some(millis.to_i64()) } else { .None }
-    .Data(c.me.press(target, combos, c.given.flag("stay"), c.given.flag("physical") || hold is .Some(_), hold)?)
+    .Data(c.me.press(target, combos, c.given.flag("stay"), c.given.flag("physical"), hold)?)
 }
 
 fn has_desktop_entry(app: str) -> bool needs { std.sys.Env, std.sys.Fs } {

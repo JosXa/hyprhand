@@ -114,8 +114,8 @@ pub fn read_order(text: str) -> Order fails { hyprhand.Problem } {
 
 linear struct Job { id: std.json.Value, child: std.sys.IoChild, output: std.bytes.Bytes }
 
-fn begin(id: std.json.Value, order: str) -> Job needs { std.sys.Process } fails { std.sys.IoError } {
-    let command = std.sys.Command { args: ["call", "${std.sys.Process.pid()}"], ..std.sys.command(hyprhand.process.own_program()?) }
+fn begin(id: std.json.Value, order: str) -> Job needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let command = std.sys.Command { args: ["call", "${hyprhand.process.own_pid()}"], ..std.sys.command(hyprhand.process.own_program()?) }
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
     child.write_all(order) catch { _ => {} }
     child.close_stdin()
@@ -163,15 +163,32 @@ fn settle(move jobs: Vec<Job>) -> Vec<Job> needs { std.sys.Process, std.sys.Stdi
     move waiting
 }
 
-pub fn serve() needs { std.sys.Process, std.sys.Stdio, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+fn abandon(move jobs: Vec<Job>) needs { std.sys.Process } {
+    std.Vec.drain_with(move jobs) { move job =>
+        let Job { id: _, child, output: _ } = move job
+        match move std.sys.IoChild.detach(move child) {
+            .Ok(_) => {},
+            .Err(stuck) => {
+                let std.sys.IoDetachError { child: held, error: _ } = move stuck
+                let _ = (try std.sys.IoChild.close(move held)).ok()
+            },
+        }
+    }
+}
+
+pub fn serve() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let stdin: std.os.Fd = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
     let jobs = std.Vec.new_linear<Job>()
     let inbox = std.bytes.Bytes.new()
     let open = true
+    let owner = hyprhand.process.parent()
     while open || !jobs.is_empty_linear() {
         let patience = if jobs.is_empty_linear() { HOUR } else { LOOK_AGAIN }
-        if !open { std.sys.Clock.sleep(std.time.Duration { ns: LOOK_AGAIN }) } else if hyprhand.net.wait_readable(stdin, std.sys.Clock.now().to_i64() + patience) catch { _ => true } {
+        if !open {
+            if hyprhand.process.parent() != owner { return abandon(move jobs) }
+            std.sys.Clock.sleep(std.time.Duration { ns: LOOK_AGAIN })
+        } else if hyprhand.net.wait_readable(stdin, std.sys.Clock.now().to_i64() + patience) catch { _ => true } {
             open = (std.sys.Stdio.read_in(mut inbox) catch { _ => 0 }) > 0
             if !open { inbox.push_str("\n") }
             for line in take_lines(mut inbox) {

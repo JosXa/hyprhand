@@ -181,12 +181,18 @@ pub fn Window.workspace_selector(w: Window) -> str {
     if std.text.starts_with(w.workspace, "special:") { w.workspace.clone() } else { "name:${w.workspace}" }
 }
 
+pub fn Window.found_in(w: Window, windows: Vec<Window>) -> Option<Window> {
+    for other in windows { if other.address == w.address { return .Some(other.clone()) } }
+    .None
+}
+
 fn prefer_visible(windows: Vec<Window>) -> Option<Window> {
     for w in windows { if w.visible { return .Some(w.clone()) } }
     if windows.len() > 0 { .Some(windows[0].clone()) } else { .None }
 }
 
 pub fn find_window(needle: str, windows: Vec<Window>) -> Option<Window> fails { hyprhand.Problem } {
+    if std.text.trim(needle).len() == 0 { fail hyprhand.problem("A window is required: an id, an app or part of a title") }
     for w in windows { if w.id == needle || w.address == needle || "address:${w.address}" == needle { return .Some(w.clone()) } }
     let lowered = std.text.lower(needle)
     let same_app = [w.clone() for w in windows if std.text.lower(w.app) == lowered]

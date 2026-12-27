@@ -30,7 +30,7 @@ ln -s ~/hyprhand/bin/hyprhand ~/.local/bin/hyprhand
 It is written in [Blood](https://github.com/anomalyco/blood), a young language that still changes, and builds into one binary. Install Blood first; it needs Clang 16 or newer. The binary runs a few desktop tools. On Arch:
 
 ```bash
-sudo pacman -S clang grim ydotool wtype wf-recorder at-spi2-core
+sudo pacman -S clang grim ydotool wtype wlrctl wf-recorder at-spi2-core gtk3 fontconfig
 systemctl --user enable --now ydotool
 ```
 

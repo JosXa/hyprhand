@@ -47,6 +47,7 @@ fn advance(me: hyprhand.act.Me, mut r: Run, anchor: hyprhand.hypr.Window) needs 
         let .Some(seen) = screen else { return }
         let answers = hyprhand.jev.ask(account, request)?
         let .Some(deed) = r.decide(seen, request.state, answers)? else { return }
+        me.assert_wanted()?
         perform(me, deed)?
         pause(SETTLE)
     }
@@ -211,7 +212,8 @@ pub fn wait_for(me: hyprhand.act.Me, condition: str, window: Option<str>, limit_
                 last = "no, ${e.why}"
             },
         }
-        pause(std.num.max(0, std.num.min(interval_millis, LONGEST_PAUSE)) * 1_000_000)
+        let left = limit_millis - (std.sys.Clock.now().to_i64() - began) / 1_000_000
+        pause(std.num.max(0, std.num.min(std.num.min(interval_millis, left), LONGEST_PAUSE)) * 1_000_000)
     }
     fail hyprhand.problem("Timed out after $limit_millis ms waiting for ${std.json.encode(condition)} (last: $last)")
 }

@@ -32,24 +32,20 @@ pub fn accessible_click(target: hyprhand.target.Aim, how: Press) -> bool {
     target.element is .Some(_) && !how.physical && !how.double && how.button.code() == 0
 }
 
-fn address_of(window: Option<hyprhand.hypr.Window>) -> Option<str> { if window is .Some(w) { .Some(w.address.clone()) } else { .None } }
-
-fn name_of(window: Option<hyprhand.hypr.Window>) -> std.json.Value { hyprhand.json.words(if window is .Some(w) { w.id.clone() } else { "focused" }) }
-
 fn Me.remember(me: Me, window: Option<hyprhand.hypr.Window>) needs { std.sys.Fs } fails { hyprhand.Problem } {
     if window is .Some(w) { me.agent.remember_window(w.address)? }
 }
 
-fn Me.keyboard_window(me: Me, target: Option<hyprhand.target.Aim>) -> Option<hyprhand.hypr.Window>
+fn Me.keyboard_window(me: Me, target: Option<hyprhand.target.Aim>) -> hyprhand.hypr.Window
     needs { std.sys.Fs, hyprhand.hypr.Compositor }
     fails { hyprhand.Problem }
 {
     if target is .Some(t) {
-        if t.window is .None { fail hyprhand.problem("There is no window at ${t.x},${t.y}, so no keys were sent; pass a window id") }
-        return t.window.clone()
+        let .Some(window) = t.window else { fail hyprhand.problem("There is no window at ${t.x},${t.y}, so no keys were sent; pass a window id") }
+        return window.clone()
     }
     let .Some(address) = me.agent.remembered_window() else { fail hyprhand.problem("No target window yet; pass --into W or --to W") }
-    for w in hyprhand.hypr.list_windows(true)? { if w.address == address { return .Some(w.clone()) } }
+    for w in hyprhand.hypr.list_windows(true)? { if w.address == address { return w.clone() } }
     fail hyprhand.problem("Your last window $address is gone; pass --into W or --to W so input cannot land in another window")
 }
 
@@ -122,11 +118,11 @@ pub fn Me.type_text(me: Me, target: Option<hyprhand.target.Aim>, text: str, how:
     let window = me.keyboard_window(target)?
     let bounds: Option<hyprhand.Box> = if target is .Some(t) { t.bounds } else { .None }
     let seconds = (0.4 + std.text.char_count(text).to_f64() * 0.02).min(4.0)
-    let place: Option<(i64, i64)> = if target is .Some(t) { .Some((t.x, t.y)) } else if window is .Some(w) { .Some(w.bounds.center()) } else { .None }
-    if place is .Some((x, y)) { hyprhand.cursors.Cursors.show(hyprhand.cursors.Message { seconds: .Some(seconds), ..gesture("type", x, y, bounds, .None) }) }
-    me.remember(window)?
-    let address = address_of(window)
-    let grip = hyprhand.input.Grip { window: window.clone(), stay: how.stay, keyboard: true }
+    let (x, y) = if target is .Some(t) { (t.x, t.y) } else { window.bounds.center() }
+    hyprhand.cursors.Cursors.show(hyprhand.cursors.Message { seconds: .Some(seconds), ..gesture("type", x, y, bounds, .None) })
+    me.agent.remember_window(window.address)?
+    let address: Option<str> = .Some(window.address.clone())
+    let grip = hyprhand.input.Grip { window: .Some(window.clone()), stay: how.stay, keyboard: true }
     if target is .Some(t) {
         if t.element is .Some(element) {
             if !how.keyboard {
@@ -147,7 +143,7 @@ pub fn Me.type_text(me: Me, target: Option<hyprhand.target.Aim>, text: str, how:
         }
     }
     me.desk.with_real_input(grip) { try me.type_with_keys(target, text, how.submit, address) }?
-    hyprhand.json.object([("delivered", hyprhand.json.words("keyboard")), ("window", name_of(window))])
+    hyprhand.json.object([("delivered", hyprhand.json.words("keyboard")), ("window", hyprhand.json.words(window.id))])
 }
 
 pub fn Me.press(me: Me, target: Option<hyprhand.target.Aim>, combos: Vec<str>, stay: bool, physical: bool, hold_millis: Option<i64>) -> std.json.Value
@@ -158,30 +154,27 @@ pub fn Me.press(me: Me, target: Option<hyprhand.target.Aim>, combos: Vec<str>, s
     let parsed = hyprhand.input.parse_combos(combos)?
     let chords: Vec<Vec<u64>> = if held { hyprhand.input.parse_chords(combos)? } else { [] }
     let window = me.keyboard_window(target)?
-    me.remember(window)?
-    if window is .Some(w) {
-        let (x, y) = w.bounds.center()
-        hyprhand.cursors.Cursors.show(hyprhand.cursors.Message { seconds: .Some(0.6), ..gesture("type", x, y, .None, .Some(std.text.join(combos, " "))) })
-    }
-    let address = address_of(window)
-    me.desk.with_real_input(hyprhand.input.Grip { window: window.clone(), stay: stay, keyboard: true }) {
+    me.agent.remember_window(window.address)?
+    let (x, y) = window.bounds.center()
+    hyprhand.cursors.Cursors.show(hyprhand.cursors.Message { seconds: .Some(0.6), ..gesture("type", x, y, .None, .Some(std.text.join(combos, " "))) })
+    let address: Option<str> = .Some(window.address.clone())
+    me.desk.with_real_input(hyprhand.input.Grip { window: .Some(window.clone()), stay: stay, keyboard: true }) {
         if held { try me.desk.press_physical_keys(chords, address, hold_millis ?? 80) } else { try hyprhand.input.press_keys(parsed, address) }
     }?
     let pressed = std.buf.new<std.json.Value>()
     for combo in combos { pressed.push(hyprhand.json.words(combo)) }
-    hyprhand.json.object([("pressed", .List { items: move pressed }), ("window", name_of(window)), ("delivered", hyprhand.json.words(if held { "physical" } else { "virtual" }))])
+    hyprhand.json.object([("pressed", .List { items: move pressed }), ("window", hyprhand.json.words(window.id)), ("delivered", hyprhand.json.words(if held { "physical" } else { "virtual" }))])
 }
 
 pub fn Me.scroll(me: Me, target: Option<hyprhand.target.Aim>, direction: str, amount: u64) -> std.json.Value needs { Body } fails { hyprhand.Problem } {
     let notch = hyprhand.input.parse_direction(direction)?
     let aimed: Option<hyprhand.hypr.Window> = if target is .Some(t) { t.window.clone() } else { .None }
-    let window = if aimed is .Some(_) { aimed } else { me.keyboard_window(.None)? }
-    let place: Option<(i64, i64)> = if target is .Some(t) { .Some((t.x, t.y)) } else if window is .Some(w) { .Some(w.bounds.center()) } else { .None }
-    let .Some((x, y)) = place else { fail hyprhand.problem("No place to scroll at") }
+    let window = if aimed is .Some(w) { w.clone() } else { me.keyboard_window(.None)? }
+    let (x, y) = if target is .Some(t) { (t.x, t.y) } else { window.bounds.center() }
     let bounds: Option<hyprhand.Box> = if target is .Some(t) { t.bounds } else { .None }
     hyprhand.cursors.Cursors.show(gesture("move", x, y, bounds, .None))
-    me.remember(window)?
-    me.desk.with_real_input(hyprhand.input.Grip { window: window.clone(), stay: false, keyboard: false }) { try hyprhand.input.scroll(x, y, notch, amount) }?
+    me.agent.remember_window(window.address)?
+    me.desk.with_real_input(hyprhand.input.Grip { window: .Some(window.clone()), stay: false, keyboard: false }) { try hyprhand.input.scroll(x, y, notch, amount) }?
     hyprhand.json.object([("scrolled", hyprhand.json.words(direction)), ("at", hyprhand.json.place(x, y))])
 }
 

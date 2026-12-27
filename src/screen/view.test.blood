@@ -1,13 +1,44 @@
 namespace hyprhand.screen
 
-test "a spot marked on a prepared picture lands back where it was" {
-    for box in [hyprhand.Box { x: 100, y: 50, w: 900, h: 600 }, hyprhand.Box { x: -200, y: 0, w: 700, h: 20 }, hyprhand.Box { x: 0, y: 0, w: 30, h: 400 }] {
-        let (w, h) = (box.w.to_u64(), box.h.to_u64())
-        let snapshot = Snapshot { source: image.Image { w: w.to_u32(), h: h.to_u32(), pixels: std.Vec.filled<u8>(w * h * 4, 200) }, box: box }
-        let photo = snapshot.photo(.None)?
-        let spot = photo.to_screen(hyprhand.capture.Edges { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 })
-        let (x, y) = box.center()
-        assert (spot.x - x).abs() <= 1
-        assert (spot.y - y).abs() <= 1
+fn with_ink(box: hyprhand.Box, ink: hyprhand.Box) -> Snapshot {
+    let (w, h) = (box.w.to_u64(), box.h.to_u64())
+    let pixels = std.Vec.filled<u8>(w * h * 4, 255)
+    for y in ink.y..ink.y + ink.h {
+        for x in ink.x..ink.x + ink.w {
+            let at = ((y * box.w + x) * 4).to_u64()
+            for channel in 0..3u64 { pixels[at + channel] = 0 }
+        }
+    }
+    Snapshot { source: image.Image { w: w.to_u32(), h: h.to_u32(), pixels: pixels }, box: box }
+}
+
+fn ink_edges(jpeg: Vec<u8>) -> hyprhand.capture.Edges fails { image.Error } {
+    let picture = image.decode(jpeg, image.Caps { max_pixels: image.MAX_RASTER_PIXELS })?
+    let (w, h) = (picture.w.to_u64(), picture.h.to_u64())
+    let (left, right, top, bottom) = (w, 0u64, h, 0u64)
+    for y in 0..h {
+        for x in 0..w {
+            if picture.pixels[(y * w + x) * 4] > 127 { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x + 1)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y + 1)
+        }
+    }
+    hyprhand.capture.Edges { left: left.to_f64() / w.to_f64(), right: right.to_f64() / w.to_f64(), top: top.to_f64() / h.to_f64(), bottom: bottom.to_f64() / h.to_f64() }
+}
+
+test "a spot seen on a prepared picture lands back where it was" {
+    for (box, ink) in [
+        (hyprhand.Box { x: 100, y: 50, w: 900, h: 600 }, hyprhand.Box { x: 60, y: 400, w: 90, h: 40 }),
+        (hyprhand.Box { x: -200, y: 0, w: 700, h: 20 }, hyprhand.Box { x: 500, y: 4, w: 60, h: 10 }),
+        (hyprhand.Box { x: 0, y: 0, w: 30, h: 400 }, hyprhand.Box { x: 8, y: 300, w: 12, h: 50 }),
+    ] {
+        let photo = with_ink(box, ink).photo(.None)?
+        let spot = photo.to_screen(ink_edges(photo.jpeg)?)
+        assert (spot.x - box.x - ink.x).abs() <= 2
+        assert (spot.y - box.y - ink.y).abs() <= 2
+        assert (spot.w - ink.w).abs() <= 3
+        assert (spot.h - ink.h).abs() <= 3
     }
 }

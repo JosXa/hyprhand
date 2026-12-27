@@ -206,14 +206,14 @@ test "a hover setting the user chose is left alone" {
     }
 }
 
-fn survives_two_failures(second: Doom) needs { Lab, std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands, std.test.Asserts } {
+fn survives_two_failures(second: Doom, applied_second: bool) needs { Lab, std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands, std.test.Asserts } {
     let left_something: u64 = 0
     for applied in FLAGS {
         let n: u64 = 0
         while strike(.Crash, n, applied) {
             if !is_clean(1) { left_something += 1 }
             let m: u64 = 0
-            while strike(second, m, applied != (second == .Crash)) {
+            while strike(second, m, applied_second) {
                 arm(.Never, 0, false)
                 assert click_once()
                 assert is_clean(1)
@@ -230,20 +230,38 @@ fn survives_two_failures(second: Doom) needs { Lab, std.sys.Fs, std.sys.Clock, h
     assert left_something > 10
 }
 
-test "the next run repairs whatever a crash left behind, even after a second crash" {
+test "the next run repairs what a crash left, even after a second crash before a step" {
     provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test } {
         provide { BenchDisk, hyprhand.hypr.Compositor.Bench, Hands.Bench, Hands.Noted(desk()) } {
             std.sys.Fs.make_dir_all("/run")?
-            survives_two_failures(.Crash)
+            survives_two_failures(.Crash, false)
         }
     }
 }
 
-test "the next run repairs whatever a crash left behind, even after a second failure" {
+test "the next run repairs what a crash left, even after a second crash behind a step" {
     provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test } {
         provide { BenchDisk, hyprhand.hypr.Compositor.Bench, Hands.Bench, Hands.Noted(desk()) } {
             std.sys.Fs.make_dir_all("/run")?
-            survives_two_failures(.Glitch)
+            survives_two_failures(.Crash, true)
+        }
+    }
+}
+
+test "the next run repairs what a crash left, even after a step that failed" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { BenchDisk, hyprhand.hypr.Compositor.Bench, Hands.Bench, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            survives_two_failures(.Glitch, false)
+        }
+    }
+}
+
+test "the next run repairs what a crash left, even after a step that worked unheard" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { BenchDisk, hyprhand.hypr.Compositor.Bench, Hands.Bench, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            survives_two_failures(.Glitch, true)
         }
     }
 }

@@ -171,6 +171,28 @@ layer Desktop.Gone: Desktop {
     fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } { fail hyprhand.dbus.Error.Closed }
 }
 
+layer Desktop.Dying(last: str): Desktop needs { std.sys.Fs, Desktop } {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        until_death(last, peer, path, interface, member, args)?
+    }
+}
+
+fn until_death(last: str, peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value>
+    needs { std.sys.Fs, Desktop }
+    fails { hyprhand.dbus.Error }
+{
+    if member == last { std.sys.write_text("/dead", "") catch { _ => {} } }
+    if std.sys.Fs.exists("/dead") catch { _ => true } { fail hyprhand.dbus.Error.Closed }
+    Desktop.call(peer, path, interface, member, args)?
+}
+
+test "a bus that dies midway is an error, not a short list, a stale element or a reason to click" {
+    let target = Target { pid: 77, path: [0, 3], role: "entry", name: "Body" }
+    provide { Desktop.Notes, std.sys.MemFs, std.sys.Clock.Test, Desktop.Dying("GetState") } { assert (try dump([notes_window("Notes")])) is .Err(_) }
+    provide { Desktop.Notes, std.sys.MemFs, Desktop.Dying("GetRole") } { assert (try act(target, .None)) is .Err(.Refused(_)) }
+    provide { Desktop.Notes, std.sys.MemFs, Desktop.Dying("GrabFocus") } { assert (try focus(target)) is .Err(.Refused(_)) }
+}
+
 test "a dead accessibility bus is an error, not an empty desktop or a stale element" {
     provide { Desktop.Gone, std.sys.MemFs, std.sys.Clock.Test } {
         assert (try dump([notes_window("Notes")])) is .Err(_)

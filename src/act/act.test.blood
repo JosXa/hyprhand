@@ -2,22 +2,32 @@ namespace hyprhand.act
 
 fn log(entry: str) needs { std.sys.Fs } { std.sys.write_text("/log", "${logged()}$entry;") catch { _ => {} } }
 
-fn logged() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/log") catch { _ => "" } }
+pub fn logged() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/log") catch { _ => "" } }
 
-fn desktop_answer(request: str) -> str {
+pub fn notes_client(x: i64) -> str {
+    "[{\"address\": \"0x00aa\", \"mapped\": true, \"at\": [$x, 0], \"size\": [400, 300], \"class\": \"notes\", \"title\": \"Notes\", \"pid\": 77, \"workspace\": {\"id\": 1, \"name\": \"1\"}}]"
+}
+
+pub fn desktop_answer(request: str) -> str {
     match request {
         "j/getoption input:follow_mouse" => "{\"int\": 1}",
         "j/cursorpos" => "{\"x\": 5, \"y\": 6}",
-        "j/activewindow" => "{\"address\": \"0xaa\"}",
+        "j/activewindow" => "{\"address\": \"0x00aa\"}",
+        "j/monitors" => "[{\"id\": 0, \"name\": \"A\", \"width\": 1920, \"height\": 1080, \"scale\": 1.0, \"activeWorkspace\": {\"id\": 1, \"name\": \"1\"}}]",
+        "j/clients" => notes_client(0),
         _ => if request.starts_with("j/") { "{}" } else if request.starts_with("/repl") { "" } else { "ok" },
     }
 }
 
-layer hyprhand.hypr.Compositor.Calm: hyprhand.hypr.Compositor {
+layer hyprhand.hypr.Compositor.Shifting(clients: str): hyprhand.hypr.Compositor {
+    fn ask(request: str) -> str fails { hyprhand.Problem } { if request == "j/clients" { clients.clone() } else { desktop_answer(request) } }
+}
+
+pub layer hyprhand.hypr.Compositor.Calm: hyprhand.hypr.Compositor {
     fn ask(request: str) -> str fails { hyprhand.Problem } { desktop_answer(request) }
 }
 
-layer hyprhand.input.Hands.Diary: hyprhand.input.Hands needs { std.sys.Fs } {
+pub layer hyprhand.input.Hands.Diary: hyprhand.input.Hands needs { std.sys.Fs } {
     fn send(stroke: hyprhand.input.Stroke) fails { hyprhand.Problem } { log(if stroke is .Combos { .. } { "keys" } else { "pointer" }) }
     fn type_text(text: str, window: Option<str>) fails { hyprhand.Problem } { log("typed $text") }
 }
@@ -38,13 +48,13 @@ fn relay(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.d
     }
 }
 
-layer hyprhand.a11y.Desktop.Moody: hyprhand.a11y.Desktop needs { std.sys.Fs, hyprhand.a11y.Desktop } {
+pub layer hyprhand.a11y.Desktop.Moody: hyprhand.a11y.Desktop needs { std.sys.Fs, hyprhand.a11y.Desktop } {
     fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
         relay(peer, path, interface, member, args)?
     }
 }
 
-fn someone() -> Me {
+pub fn someone() -> Me {
     Me {
         agent: hyprhand.agent.Agent { name: "Ada", color: "#4299FF", state: "/run/agents", cache: "/cache", scratch: "/tmp" },
         desk: hyprhand.input.Desk { directory: "/run", signature: "test", nested: false, restores: false },
@@ -54,7 +64,7 @@ fn someone() -> Me {
 
 fn aim(role: str, name: str, path: Vec<u64>) -> hyprhand.target.Aim {
     let window = hyprhand.hypr.Window {
-        id: "w00aa", address: "0xaa", app: "notes", title: "Notes", pid: 77, bounds: hyprhand.Box { x: 0, y: 0, w: 400, h: 300 },
+        id: "w00aa", address: "0x00aa", app: "notes", title: "Notes", pid: 77, bounds: hyprhand.Box { x: 0, y: 0, w: 400, h: 300 },
         workspace: "1", workspace_id: .Some(1), floating: false, pinned: false, visible: true, focused: true, xwayland: false, focus_rank: 0,
     }
     let element = hyprhand.a11y.Element {
@@ -150,8 +160,34 @@ test "no key or click goes out when the target's window or element is gone" {
         assert logged() == ""
         let .Some(element) = orphan.element else { assert false; return }
         someone().agent.publish(hyprhand.observation.Observation { agent: "Ada", taken_at: "", windows: [], accessible_windows: [], truncated: false, elements: [element.clone()], screenshot: .None })?
-        let refused = match try someone().aim("e1", .None) { .Ok(_) => "", .Err(e) => e.why.clone() }
-        assert refused == "The window of e1 is gone; run observe again"
+        let current = someone().aim("e1", .None)?
+        assert (current.x, current.y) == (110, 65)
+        someone().agent.publish(hyprhand.observation.Observation { agent: "Ada", taken_at: "", windows: [], accessible_windows: [], truncated: false, elements: [hyprhand.a11y.Element { name: "Renamed", ..element.clone() }], screenshot: .None })?
+        assert refusal(try someone().aim("e1", .None)) == "Element is stale; run observe again"
+        someone().agent.publish(hyprhand.observation.Observation { agent: "Ada", taken_at: "", windows: [], accessible_windows: [], truncated: false, elements: [hyprhand.a11y.Element { window: "w9999", ..element.clone() }], screenshot: .None })?
+        assert refusal(try someone().aim("e1", .None)) == "The window of e1 is gone; run observe again"
+        assert refusal(try someone().aim(" ", .None)).contains("A window is required")
+    }
+}
+
+fn refusal(outcome: Result<hyprhand.target.Aim, hyprhand.Problem>) -> str { match outcome { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+test "a click is dropped when its window moved or closed while it waited" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Shifting(notes_client(500)), hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        let (outcome, sent) = clicked(aim("entry", "Body", [0, 3]), "")
+        assert outcome.contains("moved, so nothing was sent")
+        assert sent == ""
+    }
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Shifting("[]"), hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        let (outcome, sent) = clicked(aim("entry", "Body", [0, 3]), "")
+        assert outcome.contains("is gone, so nothing was sent")
+        assert sent == ""
     }
 }
 
