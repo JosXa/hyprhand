@@ -1,6 +1,11 @@
 namespace hyprhand.act
 
-pub struct Me { agent: hyprhand.agent.Agent, desk: hyprhand.input.Desk }
+pub struct Me { agent: hyprhand.agent.Agent, desk: hyprhand.input.Desk, caller: Option<u64> }
+
+pub fn Me.assert_wanted(me: Me) needs { std.sys.Fs } fails { hyprhand.Problem } {
+    let .Some(caller) = me.caller else { return }
+    if hyprhand.process.parent() != .Some(caller) { fail hyprhand.problem("The program that asked for this is gone, so it stopped") }
+}
 
 pub bundle Body = { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.input.Hands, hyprhand.cursors.Cursors, hyprhand.a11y.Desktop }
 
@@ -17,15 +22,6 @@ fn gesture(op: str, x: i64, y: i64, bounds: Option<hyprhand.Box>, label: Option<
     hyprhand.cursors.Message { to: .Some([x.to_f64(), y.to_f64()]), bounds: sides(bounds), label: label.clone(), ..hyprhand.cursors.order(op) }
 }
 
-fn spot(x: i64, y: i64) -> std.json.Value {
-    let sides = std.buf.new<std.json.Value>()
-    sides.push(std.json.Value.from_i64(x))
-    sides.push(std.json.Value.from_i64(y))
-    .List { items: move sides }
-}
-
-fn words(text: str) -> std.json.Value { .Str { value: text.clone() } }
-
 fn handle(element: hyprhand.a11y.Element) -> hyprhand.a11y.Target {
     hyprhand.a11y.Target { pid: element.pid, path: element.path.clone(), role: element.role.clone(), name: element.name.clone() }
 }
@@ -38,7 +34,7 @@ pub fn accessible_click(target: hyprhand.target.Aim, how: Press) -> bool {
 
 fn address_of(window: Option<hyprhand.hypr.Window>) -> Option<str> { if window is .Some(w) { .Some(w.address.clone()) } else { .None } }
 
-fn name_of(window: Option<hyprhand.hypr.Window>) -> std.json.Value { words(if window is .Some(w) { w.id.clone() } else { "focused" }) }
+fn name_of(window: Option<hyprhand.hypr.Window>) -> std.json.Value { hyprhand.json.words(if window is .Some(w) { w.id.clone() } else { "focused" }) }
 
 fn Me.remember(me: Me, window: Option<hyprhand.hypr.Window>) needs { std.sys.Fs } fails { hyprhand.Problem } {
     if window is .Some(w) { me.agent.remember_window(w.address)? }
@@ -48,7 +44,10 @@ fn Me.keyboard_window(me: Me, target: Option<hyprhand.target.Aim>) -> Option<hyp
     needs { std.sys.Fs, hyprhand.hypr.Compositor }
     fails { hyprhand.Problem }
 {
-    if target is .Some(t) { return t.window.clone() }
+    if target is .Some(t) {
+        if t.window is .None { fail hyprhand.problem("There is no window at ${t.x},${t.y}, so no keys were sent; pass a window id") }
+        return t.window.clone()
+    }
     let .Some(address) = me.agent.remembered_window() else { fail hyprhand.problem("No target window yet; pass --into W or --to W") }
     for w in hyprhand.hypr.list_windows(true)? { if w.address == address { return .Some(w.clone()) } }
     fail hyprhand.problem("Your last window $address is gone; pass --into W or --to W so input cannot land in another window")
@@ -62,11 +61,7 @@ pub fn Me.click(me: Me, target: hyprhand.target.Aim, how: Press) -> std.json.Val
         if target.element is .Some(element) {
             match try hyprhand.a11y.act(handle(element), how.action) {
                 .Ok(name) => {
-                    let report = std.json.object()
-                    report.push("delivered", words("accessibility"))
-                    report.push("action", words(name))
-                    report.push("target", words(element.id))
-                    return report.finish()
+                    return hyprhand.json.object([("delivered", hyprhand.json.words("accessibility")), ("action", hyprhand.json.words(name)), ("target", hyprhand.json.words(element.id))])
                 },
                 .Err(e) => { if !needs_pointer(e) { fail hyprhand.problem(e.message()) } },
             }
@@ -75,10 +70,7 @@ pub fn Me.click(me: Me, target: hyprhand.target.Aim, how: Press) -> std.json.Val
     me.desk.with_real_input(hyprhand.input.Grip { window: target.window.clone(), stay: how.stay, keyboard: false }) {
         try me.desk.click(target.x, target.y, how.button, if how.double { 2 } else { 1 })
     }?
-    let report = std.json.object()
-    report.push("delivered", words("pointer"))
-    report.push("at", spot(target.x, target.y))
-    report.finish()
+    hyprhand.json.object([("delivered", hyprhand.json.words("pointer")), ("at", hyprhand.json.place(target.x, target.y))])
 }
 
 pub fn Me.move_to(me: Me, target: hyprhand.target.Aim, physical: bool, label: Option<str>) -> std.json.Value needs { Body } fails { hyprhand.Problem } {
@@ -86,9 +78,7 @@ pub fn Me.move_to(me: Me, target: hyprhand.target.Aim, physical: bool, label: Op
     if physical {
         me.desk.with_real_input(hyprhand.input.Grip { window: .None, stay: true, keyboard: false }) { try hyprhand.hypr.move_pointer(target.x, target.y) }?
     }
-    let report = std.json.object()
-    report.push("at", spot(target.x, target.y))
-    report.finish()
+    hyprhand.json.object([("at", hyprhand.json.place(target.x, target.y))])
 }
 
 pub fn Me.drag(me: Me, from: hyprhand.target.Aim, to: hyprhand.target.Aim, button: hyprhand.input.Button, millis: i64, stay: bool) -> std.json.Value
@@ -102,10 +92,7 @@ pub fn Me.drag(me: Me, from: hyprhand.target.Aim, to: hyprhand.target.Aim, butto
     me.desk.with_real_input(hyprhand.input.Grip { window: from.window.clone(), stay: stay, keyboard: false }) {
         try me.desk.drag(path) { hyprhand.cursors.Cursors.begin(follow) }
     }?
-    let report = std.json.object()
-    report.push("from", spot(from.x, from.y))
-    report.push("to", spot(to.x, to.y))
-    report.finish()
+    hyprhand.json.object([("from", hyprhand.json.place(from.x, from.y)), ("to", hyprhand.json.place(to.x, to.y))])
 }
 
 fn enter() -> Vec<hyprhand.input.Combo> fails { hyprhand.Problem } { hyprhand.input.parse_combos(["Return"])? }
@@ -113,12 +100,15 @@ fn enter() -> Vec<hyprhand.input.Combo> fails { hyprhand.Problem } { hyprhand.in
 fn Me.give_focus(me: Me, target: Option<hyprhand.target.Aim>) needs { Body } fails { hyprhand.Problem } {
     let .Some(t) = target else { return }
     let .Some(element) = t.element else { return }
-    if (try hyprhand.a11y.focus(handle(element))) is .Err(_) { me.desk.click(t.x, t.y, .Left, 1)? }
+    match try hyprhand.a11y.focus(handle(element)) {
+        .Ok(_) => {},
+        .Err(e) => if needs_pointer(e) { me.desk.click(t.x, t.y, .Left, 1)? } else { fail hyprhand.problem(e.message()) },
+    }
     std.sys.Clock.sleep(std.time.Duration { ns: 40_000_000 })
 }
 
 fn Me.submit(me: Me, target: Option<hyprhand.target.Aim>, combos: Vec<hyprhand.input.Combo>, address: Option<str>) needs { Body } fails { hyprhand.Problem } {
-    me.give_focus(target)?
+    me.give_focus(target) catch { e => fail hyprhand.problem("The text was entered, but Return was not sent: ${e.why}") }
     hyprhand.input.press_keys(combos, address)?
 }
 
@@ -147,8 +137,8 @@ pub fn Me.type_text(me: Me, target: Option<hyprhand.target.Aim>, text: str, how:
                             me.desk.with_real_input(grip) { try me.submit(target, combos, address) }?
                         }
                         let report = std.json.object()
-                        report.push("delivered", words(if how.submit { "accessibility+keyboard" } else { "accessibility" }))
-                        if now is .Some(content) { report.push("text", words(content)) }
+                        report.push("delivered", hyprhand.json.words(if how.submit { "accessibility+keyboard" } else { "accessibility" }))
+                        if now is .Some(content) { report.push("text", hyprhand.json.words(content)) }
                         return report.finish()
                     },
                     .Err(e) => { if !needs_pointer(e) { fail hyprhand.problem(e.message()) } },
@@ -157,10 +147,7 @@ pub fn Me.type_text(me: Me, target: Option<hyprhand.target.Aim>, text: str, how:
         }
     }
     me.desk.with_real_input(grip) { try me.type_with_keys(target, text, how.submit, address) }?
-    let report = std.json.object()
-    report.push("delivered", words("keyboard"))
-    report.push("window", name_of(window))
-    report.finish()
+    hyprhand.json.object([("delivered", hyprhand.json.words("keyboard")), ("window", name_of(window))])
 }
 
 pub fn Me.press(me: Me, target: Option<hyprhand.target.Aim>, combos: Vec<str>, stay: bool, physical: bool, hold_millis: Option<i64>) -> std.json.Value
@@ -181,12 +168,8 @@ pub fn Me.press(me: Me, target: Option<hyprhand.target.Aim>, combos: Vec<str>, s
         if held { try me.desk.press_physical_keys(chords, address, hold_millis ?? 80) } else { try hyprhand.input.press_keys(parsed, address) }
     }?
     let pressed = std.buf.new<std.json.Value>()
-    for combo in combos { pressed.push(words(combo)) }
-    let report = std.json.object()
-    report.push("pressed", .List { items: move pressed })
-    report.push("window", name_of(window))
-    report.push("delivered", words(if held { "physical" } else { "virtual" }))
-    report.finish()
+    for combo in combos { pressed.push(hyprhand.json.words(combo)) }
+    hyprhand.json.object([("pressed", .List { items: move pressed }), ("window", name_of(window)), ("delivered", hyprhand.json.words(if held { "physical" } else { "virtual" }))])
 }
 
 pub fn Me.scroll(me: Me, target: Option<hyprhand.target.Aim>, direction: str, amount: u64) -> std.json.Value needs { Body } fails { hyprhand.Problem } {
@@ -199,10 +182,7 @@ pub fn Me.scroll(me: Me, target: Option<hyprhand.target.Aim>, direction: str, am
     hyprhand.cursors.Cursors.show(gesture("move", x, y, bounds, .None))
     me.remember(window)?
     me.desk.with_real_input(hyprhand.input.Grip { window: window.clone(), stay: false, keyboard: false }) { try hyprhand.input.scroll(x, y, notch, amount) }?
-    let report = std.json.object()
-    report.push("scrolled", words(direction))
-    report.push("at", spot(x, y))
-    report.finish()
+    hyprhand.json.object([("scrolled", hyprhand.json.words(direction)), ("at", hyprhand.json.place(x, y))])
 }
 
 fn element_in(target: hyprhand.target.Aim) -> hyprhand.a11y.Element fails { hyprhand.Problem } {
@@ -233,10 +213,10 @@ pub fn read(target: hyprhand.target.Aim) -> std.json.Value needs { hyprhand.a11y
     let element = element_in(target)?
     let found = hyprhand.a11y.read(handle(element)) catch { e => fail hyprhand.problem(e.message()) }
     let states = std.buf.new<std.json.Value>()
-    for state in found.states { states.push(words(state)) }
+    for state in found.states { states.push(hyprhand.json.words(state)) }
     let report = std.json.object()
     report.push("ok", .Bool { value: true })
-    if found.text is .Some(text) { report.push("text", words(text)) }
+    if found.text is .Some(text) { report.push("text", hyprhand.json.words(text)) }
     report.push("states", .List { items: move states })
     push_value(mut report, found.value)
     report.finish()

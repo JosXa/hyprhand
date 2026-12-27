@@ -30,7 +30,7 @@ fn property_of(path: str, name: str) -> hyprhand.dbus.Value {
     }
 }
 
-layer Desktop.Notes: Desktop {
+pub layer Desktop.Notes: Desktop {
     fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
         match member {
             "GetConnectionUnixProcessID" => [.U32(77)],
@@ -52,7 +52,7 @@ fn notes_window(title: str) -> Window { Window { id: "w1234", pid: 77, title: ti
 
 test "a window lists only what the user can see, in desktop coordinates" {
     provide { Desktop.Notes, std.sys.MemFs, std.sys.Clock.Test } {
-        let tree = dump([notes_window("Notes")])
+        let tree = dump([notes_window("Notes")])?
         assert tree.accessible_windows.len() == 1
         assert tree.elements.len() == 2
         assert tree.elements[0].name == "Save"
@@ -165,4 +165,17 @@ test "an application belongs to its own window, a child process's parent or a Fl
     assert only_titled(window, [top("mail", 400, true), top("notes", 9, false)]) == .Some(1)
     assert only_titled(window, [top("mail", 400, true)]) is .None
     assert only_titled(window, [top("notes", 400, true), top("notes", 400, false)]) is .None
+}
+
+layer Desktop.Gone: Desktop {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } { fail hyprhand.dbus.Error.Closed }
+}
+
+test "a dead accessibility bus is an error, not an empty desktop or a stale element" {
+    provide { Desktop.Gone, std.sys.MemFs, std.sys.Clock.Test } {
+        assert (try dump([notes_window("Notes")])) is .Err(_)
+        let target = Target { pid: 77, path: [0, 3], role: "entry", name: "Body" }
+        assert (try act(target, .None)) is .Err(.Refused(_))
+        assert (try focus(target)) is .Err(.Refused(_))
+    }
 }

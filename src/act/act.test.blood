@@ -1,0 +1,166 @@
+namespace hyprhand.act
+
+fn log(entry: str) needs { std.sys.Fs } { std.sys.write_text("/log", "${logged()}$entry;") catch { _ => {} } }
+
+fn logged() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/log") catch { _ => "" } }
+
+fn desktop_answer(request: str) -> str {
+    match request {
+        "j/getoption input:follow_mouse" => "{\"int\": 1}",
+        "j/cursorpos" => "{\"x\": 5, \"y\": 6}",
+        "j/activewindow" => "{\"address\": \"0xaa\"}",
+        _ => if request.starts_with("j/") { "{}" } else if request.starts_with("/repl") { "" } else { "ok" },
+    }
+}
+
+layer hyprhand.hypr.Compositor.Calm: hyprhand.hypr.Compositor {
+    fn ask(request: str) -> str fails { hyprhand.Problem } { desktop_answer(request) }
+}
+
+layer hyprhand.input.Hands.Diary: hyprhand.input.Hands needs { std.sys.Fs } {
+    fn send(stroke: hyprhand.input.Stroke) fails { hyprhand.Problem } { log(if stroke is .Combos { .. } { "keys" } else { "pointer" }) }
+    fn type_text(text: str, window: Option<str>) fails { hyprhand.Problem } { log("typed $text") }
+}
+
+fn relay(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value>
+    needs { std.sys.Fs, hyprhand.a11y.Desktop }
+    fails { hyprhand.dbus.Error }
+{
+    if member == (std.sys.Fs.read_text("/silent") catch { _ => "" }) { fail hyprhand.dbus.Error.TimedOut }
+    match member {
+        "GetInterfaces" => [.List { element: "s", items: [.Str("org.a11y.atspi.Component"), .Str("org.a11y.atspi.EditableText")] }],
+        "SetTextContents" | "InsertText" => [.Bool(true)],
+        "GrabFocus" => {
+            log("focus")
+            [.Bool(true)]
+        },
+        _ => hyprhand.a11y.Desktop.call(peer, path, interface, member, args)?,
+    }
+}
+
+layer hyprhand.a11y.Desktop.Moody: hyprhand.a11y.Desktop needs { std.sys.Fs, hyprhand.a11y.Desktop } {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        relay(peer, path, interface, member, args)?
+    }
+}
+
+fn someone() -> Me {
+    Me {
+        agent: hyprhand.agent.Agent { name: "Ada", color: "#4299FF", state: "/run/agents", cache: "/cache", scratch: "/tmp" },
+        desk: hyprhand.input.Desk { directory: "/run", signature: "test", nested: false, restores: false },
+        caller: .None,
+    }
+}
+
+fn aim(role: str, name: str, path: Vec<u64>) -> hyprhand.target.Aim {
+    let window = hyprhand.hypr.Window {
+        id: "w00aa", address: "0xaa", app: "notes", title: "Notes", pid: 77, bounds: hyprhand.Box { x: 0, y: 0, w: 400, h: 300 },
+        workspace: "1", workspace_id: .Some(1), floating: false, pinned: false, visible: true, focused: true, xwayland: false, focus_rank: 0,
+    }
+    let element = hyprhand.a11y.Element {
+        id: "e1", role: role.clone(), name: name.clone(), path: path.clone(), bounds: hyprhand.Box { x: 10, y: 10, w: 80, h: 24 }, interactive: true,
+        description: .None, actions: [], states: [], text: .None, value: .None, window: "w00aa", pid: 77,
+    }
+    hyprhand.target.at_element(element, [window])
+}
+
+fn plain() -> Press { Press { button: .Left, double: false, physical: false, action: .None, stay: false, label: .None } }
+
+fn delivery(outcome: Result<std.json.Value, hyprhand.Problem>) -> str {
+    match outcome {
+        .Ok(report) => hyprhand.hypr.text_of(report, "delivered"),
+        .Err(e) => e.why.clone(),
+    }
+}
+
+fn silence(member: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("/run") catch { _ => {} }
+    std.sys.write_text("/silent", member) catch { _ => {} }
+    std.sys.write_text("/log", "") catch { _ => {} }
+}
+
+fn clicked(target: hyprhand.target.Aim, silent: str) -> (str, str) needs { Body } {
+    silence(silent)
+    let outcome = delivery(try someone().click(target, plain()))
+    (outcome, logged())
+}
+
+fn typed(how: Typing, silent: str) -> (str, str) needs { Body } { typed_into(aim("entry", "Body", [0, 3]), how, silent) }
+
+fn typed_into(target: hyprhand.target.Aim, how: Typing, silent: str) -> (str, str) needs { Body } {
+    silence(silent)
+    let outcome = delivery(try someone().type_text(.Some(target.clone()), "hi", how))
+    (outcome, logged())
+}
+
+test "the pointer steps in only when the app offers no action" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Calm, hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        let first = clicked(aim("button", "Save", [0, 0]), "")
+        assert "${first.0}|${first.1}" == "accessibility|"
+        let second = clicked(aim("entry", "Body", [0, 3]), "")
+        assert "${second.0}|${second.1}" == "pointer|pointer;"
+    }
+}
+
+test "after a silent or changed app nothing is clicked" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Calm, hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        let (why, sent) = clicked(aim("button", "Save", [0, 0]), "DoAction")
+        assert why.contains("may or may not have happened")
+        assert sent == ""
+        let (stale, nothing) = clicked(aim("button", "Delete", [0, 0]), "")
+        assert stale.contains("stale")
+        assert nothing == ""
+    }
+}
+
+test "text goes to its field once, and Return follows into the same field" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Calm, hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        let how = Typing { append: false, submit: true, keyboard: false, stay: false }
+        assert typed(how, "") == ("accessibility+keyboard", "focus;keys;")
+        assert typed(Typing { keyboard: true, ..how }, "") == ("keyboard", "focus;typed hi;keys;")
+        let (why, sent) = typed(how, "SetTextContents")
+        assert why.contains("may or may not have happened")
+        assert sent == ""
+    }
+}
+
+test "no key or click goes out when the target's window or element is gone" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Calm, hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        let keyboard = Typing { append: false, submit: false, keyboard: true, stay: false }
+        let (stale, sent) = typed_into(aim("entry", "Renamed", [0, 3]), keyboard, "")
+        assert stale.contains("stale")
+        assert sent == ""
+        let orphan = hyprhand.target.Aim { window: .None, ..aim("entry", "Body", [0, 3]) }
+        let (homeless, nothing) = typed_into(orphan.clone(), keyboard, "")
+        assert homeless.contains("no keys were sent")
+        assert nothing == ""
+        assert delivery(try someone().press(.Some(orphan.clone()), ["Return"], false, false, .None)).contains("no keys were sent")
+        assert logged() == ""
+        let .Some(element) = orphan.element else { assert false; return }
+        someone().agent.publish(hyprhand.observation.Observation { agent: "Ada", taken_at: "", windows: [], accessible_windows: [], truncated: false, elements: [element.clone()], screenshot: .None })?
+        let refused = match try someone().aim("e1", .None) { .Ok(_) => "", .Err(e) => e.why.clone() }
+        assert refused == "The window of e1 is gone; run observe again"
+    }
+}
+
+test "work stops once the program that asked for it is gone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proc/self")?
+        std.sys.write_text("/proc/self/stat", "5 (hyprhand) S 42 0")?
+        someone().assert_wanted()?
+        Me { caller: .Some(42), ..someone() }.assert_wanted()?
+        assert (try Me { caller: .Some(43), ..someone() }.assert_wanted()) is .Err(_)
+    }
+}

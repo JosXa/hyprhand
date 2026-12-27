@@ -20,7 +20,8 @@ pub fn slug_of(name: str) -> str {
 }
 
 pub fn identify(chosen: Option<str>, state_dir: str) -> Agent needs { std.sys.Env } {
-    let name = chosen.clone() ?? std.sys.Env.var_non_empty("HYPRHAND_AGENT") ?? "agent"
+    let named: Option<str> = if chosen == .Some("") { .None } else { chosen.clone() }
+    let name = named ?? std.sys.Env.var_non_empty("HYPRHAND_AGENT") ?? "agent"
     let color = std.sys.Env.var_non_empty("HYPRHAND_COLOR") ?? color_of(name)
     let home = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
     let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "$home/.cache"

@@ -1,0 +1,13 @@
+namespace hyprhand.screen
+
+test "a spot marked on a prepared picture lands back where it was" {
+    for box in [hyprhand.Box { x: 100, y: 50, w: 900, h: 600 }, hyprhand.Box { x: -200, y: 0, w: 700, h: 20 }, hyprhand.Box { x: 0, y: 0, w: 30, h: 400 }] {
+        let (w, h) = (box.w.to_u64(), box.h.to_u64())
+        let snapshot = Snapshot { source: image.Image { w: w.to_u32(), h: h.to_u32(), pixels: std.Vec.filled<u8>(w * h * 4, 200) }, box: box }
+        let photo = snapshot.photo(.None)?
+        let spot = photo.to_screen(hyprhand.capture.Edges { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 })
+        let (x, y) = box.center()
+        assert (spot.x - x).abs() <= 1
+        assert (spot.y - y).abs() <= 1
+    }
+}

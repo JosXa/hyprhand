@@ -32,7 +32,7 @@ fn even(side: i64) -> i64 { std.num.max(2, side / 2 * 2) }
 
 pub fn source_of(wish: Wish, monitors: Vec<hyprhand.hypr.Monitor>, windows: Vec<hyprhand.hypr.Window>) -> Source fails { hyprhand.Problem } {
     if wish.monitor is .Some(name) {
-        for m in monitors { if m.name == name { return Source { args: ["-o", name.clone()], name: "monitor $name" } } }
+        for m in monitors { if m.name == name || "${m.id}" == name { return Source { args: ["-o", m.name.clone()], name: "monitor ${m.name}" } } }
         fail hyprhand.problem("No monitor \"$name\"; see hyprhand monitors")
     }
     let box: Option<hyprhand.Box> = if wish.part is .Some(part) { .Some(hyprhand.capture.parse_box(part)?) } else if wish.window is .Some(needle) { .Some(hyprhand.act.window_named(needle, windows)?.bounds) } else { .None }

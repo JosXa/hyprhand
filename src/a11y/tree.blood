@@ -230,6 +230,10 @@ fn walk(window: Window, top: TopLevel, deadline: i64, mut tree: Tree) needs { De
         if states.has(MANAGES_DESCENDANTS) && count > 200 { continue }
         let index = if count > CHILD_LIMIT { CHILD_LIMIT } else { count }
         while index > 0 {
+            if std.sys.Clock.now().to_i64() > deadline {
+                tree.truncated = true
+                return
+            }
             index -= 1
             if visit.node.child(index) is .Some(child) {
                 let path = visit.path.clone()
@@ -278,16 +282,25 @@ fn find_top_level(window: Window, windows: Vec<Window>, mut apps: Vec<App>, know
     .None
 }
 
-fn running_apps() -> Vec<App> needs { Desktop } {
+pub fn unreachable(e: hyprhand.dbus.Error) -> str { "The accessibility bus could not be read: ${e.message()}" }
+
+pub fn count_apps() -> u64 needs { Desktop } fails { hyprhand.dbus.Error } {
+    let desktop = root()
+    let reply = Desktop.call(desktop.peer, desktop.path, PROPERTIES, "Get", [.Str("org.a11y.atspi.Accessible"), .Str("ChildCount")])?
+    let count = if reply.len() == 0 { 0 } else { reply[0].as_i64() ?? 0 }
+    std.num.max(count, 0).to_u64()
+}
+
+fn running_apps() -> Vec<App> needs { Desktop } fails { hyprhand.dbus.Error } {
     let desktop = root()
     let apps: Vec<App> = []
-    for i in 0..std.num.min(desktop.child_count(), CHILD_LIMIT) { if desktop.child(i) is .Some(node) { apps.push(App { pid: node.pid(), node: node, windows: .None }) } }
+    for i in 0..std.num.min(count_apps()?, CHILD_LIMIT) { if desktop.child(i) is .Some(node) { apps.push(App { pid: node.pid(), node: node, windows: .None }) } }
     apps
 }
 
-pub fn dump(windows: Vec<Window>) -> Tree needs { Desktop, std.sys.Fs, std.sys.Clock } {
+pub fn dump(windows: Vec<Window>) -> Tree needs { Desktop, std.sys.Fs, std.sys.Clock } fails { hyprhand.dbus.Error } {
     let deadline = std.sys.Clock.now().to_i64() + TIME_BUDGET
-    let apps = running_apps()
+    let apps = running_apps()?
     let known = hyprhand.process.read_ancestry([app.pid for app in apps])
     let tree = Tree { elements: [], accessible_windows: [], truncated: false }
     for window in windows {
@@ -298,8 +311,8 @@ pub fn dump(windows: Vec<Window>) -> Tree needs { Desktop, std.sys.Fs, std.sys.C
     tree
 }
 
-pub fn resolve(pid: u64, path: Vec<u64>, role: str, name: str) -> Option<Node> needs { Desktop } {
-    for app in running_apps() {
+pub fn resolve(pid: u64, path: Vec<u64>, role: str, name: str) -> Option<Node> needs { Desktop } fails { hyprhand.dbus.Error } {
+    for app in running_apps()? {
         if app.pid != pid { continue }
         let node: Option<Node> = .Some(app.node.clone())
         for index in path { node = if node is .Some(parent) { parent.child(index) } else { .None } }

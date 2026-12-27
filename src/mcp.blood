@@ -115,7 +115,7 @@ pub fn read_order(text: str) -> Order fails { hyprhand.Problem } {
 linear struct Job { id: std.json.Value, child: std.sys.IoChild, output: std.bytes.Bytes }
 
 fn begin(id: std.json.Value, order: str) -> Job needs { std.sys.Process } fails { std.sys.IoError } {
-    let command = std.sys.Command { args: ["call"], ..std.sys.command(std.sys.Process.self_path()?) }
+    let command = std.sys.Command { args: ["call", "${std.sys.Process.pid()}"], ..std.sys.command(hyprhand.process.own_program()?) }
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
     child.write_all(order) catch { _ => {} }
     child.close_stdin()
@@ -173,6 +173,7 @@ pub fn serve() needs { std.sys.Process, std.sys.Stdio, std.sys.Poll, std.sys.Clo
         let patience = if jobs.is_empty_linear() { HOUR } else { LOOK_AGAIN }
         if !open { std.sys.Clock.sleep(std.time.Duration { ns: LOOK_AGAIN }) } else if hyprhand.net.wait_readable(stdin, std.sys.Clock.now().to_i64() + patience) catch { _ => true } {
             open = (std.sys.Stdio.read_in(mut inbox) catch { _ => 0 }) > 0
+            if !open { inbox.push_str("\n") }
             for line in take_lines(mut inbox) {
                 match respond(line) {
                     .Silence => {},

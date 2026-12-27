@@ -63,7 +63,7 @@ fn Call.observe(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
 fn Call.screenshot(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
     let windows = hyprhand.hypr.list_windows(true)?
     let base: Option<hyprhand.hypr.Window> = .None
-    if c.given.text("window") is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) } else if c.given.text("in") is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) }
+    if c.given.text("in") is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) } else if c.given.text("window") is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) }
     let area = hyprhand.capture.choose_area(base, c.given.text("region"), hyprhand.hypr.list_monitors()?)?
     let shot = c.me.shoot(area, c.given.text("out"), [])?
     .Data(hyprhand.json.object([("path", hyprhand.json.words(shot.path)), ("origin", hyprhand.json.place(area.x, area.y)), ("size", hyprhand.json.place(area.w, area.h))]))
@@ -86,7 +86,7 @@ fn Call.press(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
     let combos: Vec<str> = []
     for words in c.given.list("keys") { for combo in std.text.split_whitespace(words) { combos.push(combo.clone()) } }
     let target: Option<hyprhand.target.Aim> = if c.given.text("to") is .Some(to) { .Some(c.me.aim(to, .None)?) } else { .None }
-    let hold: Option<i64> = if c.given.number("hold") is .Some(millis) { .Some(millis.to_i64()) } else { .None }
+    let hold: Option<i64> = if c.given.number("hold") is .Some(millis) && millis > 0.0 { .Some(millis.to_i64()) } else { .None }
     .Data(c.me.press(target, combos, c.given.flag("stay"), c.given.flag("physical") || hold is .Some(_), hold)?)
 }
 
@@ -205,7 +205,7 @@ fn checked(outcome: Result<str, hyprhand.Problem>) -> std.json.Value {
 fn count_windows() -> str needs { World } fails { hyprhand.Problem } { "${hyprhand.hypr.list_windows(true)?.len()} windows" }
 
 fn count_apps() -> str needs { World } fails { hyprhand.Problem } {
-    let count = hyprhand.a11y.root().child_count()
+    let count = hyprhand.a11y.count_apps() catch { e => fail hyprhand.problem(hyprhand.a11y.unreachable(e)) }
     if count == 0 { fail hyprhand.problem("the accessibility bus lists no applications") }
     "$count applications"
 }
@@ -215,11 +215,21 @@ fn Call.overlay_state(c: Call) -> str needs { World } fails { hyprhand.Problem }
     "ok"
 }
 
-fn Call.doctor(c: Call) -> Outcome needs { World } {
+fn installed(environment: Vec<str>) -> Vec<(str, std.json.Value)> needs { std.sys.Fs } {
     let fields: Vec<(str, std.json.Value)> = []
     for name in ["grim", "ydotool", "wtype", "wlrctl", "wf-recorder", "gtk-launch", "fc-match"] {
-        fields.push((name.clone(), if find_program(name, c.session.environment) is .Some(_) { hyprhand.json.flag(true) } else { hyprhand.json.words("missing") }))
+        fields.push((name.clone(), if find_program(name, environment) is .Some(_) { hyprhand.json.flag(true) } else { hyprhand.json.words("missing") }))
     }
+    fields
+}
+
+fn jev_state() -> std.json.Value needs { std.sys.Env } {
+    let account = hyprhand.jev.account()
+    hyprhand.json.words(if account.key is .Some(_) { account.model.clone() } else { "TYPESAFE_API_KEY missing: find, --find and do are unavailable" })
+}
+
+fn Call.doctor(c: Call) -> Outcome needs { World } {
+    let fields = installed(c.session.environment)
     let socket = "${c.session.runtime}/.ydotool_socket"
     for entry in c.session.environment { if entry.starts_with("YDOTOOL_SOCKET=") { socket = entry[15..entry.len()].clone() } }
     let listening = std.sys.Fs.exists(socket) catch { _ => false }
@@ -227,14 +237,21 @@ fn Call.doctor(c: Call) -> Outcome needs { World } {
     fields.push(("ydotoold", hyprhand.json.words(if listening { socket.clone() } else { "FAIL: no socket at $socket" })))
     fields.push(("accessibility", checked(try count_apps())))
     fields.push(("overlay", checked(try c.overlay_state())))
-    let account = hyprhand.jev.account()
-    fields.push(("jev", hyprhand.json.words(if account.key is .Some(_) { account.model.clone() } else { "TYPESAFE_API_KEY missing: find, --find and do are unavailable" })))
+    fields.push(("jev", jev_state()))
     fields.push(("agent", hyprhand.json.words(c.me.agent.name)))
+    .Data(hyprhand.json.object(fields))
+}
+
+fn doctor_outside(why: str) -> Outcome needs { std.sys.Env, std.sys.Fs } {
+    let fields = installed(["PATH=${std.sys.Env.var("PATH") ?? ""}"])
+    fields.push(("hyprland", hyprhand.json.words("FAIL: $why")))
+    fields.push(("jev", jev_state()))
     .Data(hyprhand.json.object(fields))
 }
 
 fn skill_path() -> str needs { std.sys.Fs, std.sys.Process } fails { hyprhand.Problem } {
     let place = std.sys.Process.self_path() catch { e => fail hyprhand.problem("Cannot find this program: $e") }
+    place = hyprhand.process.installed_path(place)
     place = std.path.resolve(place) catch { _ => place.clone() }
     while (try std.path.parent_in(std.path.host_flavor(), place)) is .Ok(parent) {
         let skill = "$parent/skills/hyprhand-computer-use/SKILL.md"
@@ -312,7 +329,6 @@ fn Call.run(c: Call, name: str) -> Outcome needs { World } fails { hyprhand.Prob
         "cursors" => c.cursors()?,
         "record" => c.record()?,
         "doctor" => c.doctor(),
-        "skill-path" => .Words(skill_path()?),
         _ => fail hyprhand.problem("Unknown command \"$name\""),
     }
 }
@@ -321,18 +337,21 @@ fn switched_off(name: str) -> bool needs { std.sys.Env } {
     match std.text.lower(std.sys.Env.var(name) ?? "1") { "0" | "false" | "off" | "no" => true, _ => false }
 }
 
-pub fn invoke(name: str, input: Vec<hyprhand.cli.Entry>, chosen: Option<str>) -> Outcome
+pub fn invoke(name: str, input: Vec<hyprhand.cli.Entry>, chosen: Option<str>, caller: Option<u64>) -> Outcome
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Stdio, http.Client }
     fails { hyprhand.Problem }
 {
     let .Some(command) = hyprhand.cli.find_command(hyprhand.cli.commands(), name) else { fail hyprhand.problem("Unknown command \"$name\"") }
     let given = hyprhand.cli.settings(command, input)?
-    let session = hyprhand.session.open_session()?
+    if name == "skill-path" { return .Words(skill_path()?) }
+    let opened = try hyprhand.session.open_session()
+    if name == "doctor" { if opened is .Err(e) { return doctor_outside(e.why) } }
+    let session = opened?
     std.sys.Fs.make_dir_all(session.state_dir()) catch { e => fail hyprhand.problem("Cannot create ${session.state_dir()}: $e") }
     let agent = hyprhand.agent.identify(chosen, session.state_dir())
     let desk = hyprhand.input.Desk { directory: session.state_dir(), signature: session.signature.clone(), nested: session.nested, restores: !switched_off("HYPRHAND_RESTORE") }
     let troupe = hyprhand.cursors.Troupe { directory: session.state_dir(), display: session.display_socket(), name: agent.name.clone(), color: agent.color.clone(), complains: std.sys.Env.var_non_empty("HYPRHAND_DEBUG") is .Some(_) }
-    let call = Call { me: hyprhand.act.Me { agent: agent, desk: desk.clone() }, session: session.clone(), given: given }
+    let call = Call { me: hyprhand.act.Me { agent: agent, desk: desk.clone(), caller: caller }, session: session.clone(), given: given }
     provide {
         hyprhand.hypr.Compositor.Live(session.command_socket()),
         hyprhand.a11y.Desktop.Live(session.bus.clone(), session.uid),

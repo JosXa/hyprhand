@@ -154,7 +154,7 @@ fn read_windows(monitors: std.json.Value, clients: std.json.Value, focused: str,
     windows
 }
 
-pub struct Monitor { name: str, x: i64, y: i64, width: i64, height: i64, scale: f64 }
+pub struct Monitor { id: i64, name: str, x: i64, y: i64, width: i64, height: i64, scale: f64 }
 
 fn read_monitors(answer: std.json.Value) -> Vec<Monitor> {
     let monitors: Vec<Monitor> = []
@@ -163,7 +163,7 @@ fn read_monitors(answer: std.json.Value) -> Vec<Monitor> {
         let width = number_of(m, "width")
         let height = number_of(m, "height")
         monitors.push(Monitor {
-            name: text_of(m, "name"), x: number_of(m, "x"), y: number_of(m, "y"),
+            id: number_of(m, "id"), name: text_of(m, "name"), x: number_of(m, "x"), y: number_of(m, "y"),
             width: if turned { height } else { width }, height: if turned { width } else { height }, scale: field(m, "scale").as_f64() ?? 1.0,
         })
     }

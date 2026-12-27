@@ -47,10 +47,17 @@ pub fn unknown_element(id: str, agent: str) -> hyprhand.Problem {
     hyprhand.problem("Unknown element \"$id\" for agent \"$agent\"; ids come from your latest observe or find")
 }
 
+pub fn window_gone(id: str) -> hyprhand.Problem { hyprhand.no_window("The window of $id is gone; run observe again") }
+
 pub fn at_element(element: hyprhand.a11y.Element, windows: Vec<hyprhand.hypr.Window>) -> Aim {
     let (x, y) = element.bounds.center()
     let window: Option<hyprhand.hypr.Window> = .None
-    for w in windows { if w.id == element.window { window = .Some(w.clone()) } }
+    for w in windows {
+        if w.id == element.window {
+            window = .Some(w.clone())
+            break
+        }
+    }
     let label = if element.name == "" { element.role.clone() } else { element.name.clone() }
     Aim { x: x, y: y, bounds: .Some(element.bounds), window: window, element: .Some(element.clone()), label: .Some(label) }
 }

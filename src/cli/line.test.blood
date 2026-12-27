@@ -61,3 +61,15 @@ test "every positional argument has an option of the same name" {
         for key in command.positional { assert command.option(key) is .Some(_) }
     }
 }
+
+test "an optional argument left blank counts as not given" {
+    for command in commands() {
+        let filled: Vec<Entry> = [given(spec.name, [if spec.kind == .Number { "1" } else { "x" }]) for spec in command.options if spec.required]
+        let blank = filled.clone()
+        for spec in command.options { if !spec.required { blank.push(given(spec.name, [""])) } }
+        let without = settings(command, filled)?
+        let with = settings(command, blank)?
+        assert with.names == without.names
+        assert with.values == without.values
+    }
+}

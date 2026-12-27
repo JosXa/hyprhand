@@ -1,0 +1,148 @@
+namespace hyprhand.pilot
+
+fn a_window(title: str) -> hyprhand.hypr.Window {
+    hyprhand.hypr.Window {
+        id: "w1", address: "0x1", app: "org.kde.dolphin", title: title.clone(), pid: 10, bounds: hyprhand.Box { x: 100, y: 50, w: 900, h: 600 },
+        workspace: "4", workspace_id: .Some(4), floating: false, pinned: false, visible: true, focused: true, xwayland: false, focus_rank: 0,
+    }
+}
+
+fn an_item(key: str, role: str, label: str, states: Vec<str>) -> hyprhand.screen.Item {
+    let element = hyprhand.a11y.Element {
+        id: key.clone(), role: role.clone(), name: label.clone(), path: [0], bounds: hyprhand.Box { x: 120, y: 80, w: 60, h: 20 }, interactive: true,
+        description: .None, actions: [], states: states.clone(), text: .None, value: .None, window: "w1", pid: 10,
+    }
+    hyprhand.screen.Item { key: key.clone(), label: label.clone(), criterion: "$role \"$label\" (top-left)", element: element }
+}
+
+fn a_screen(signature: str, title: str, items: Vec<hyprhand.screen.Item>) -> hyprhand.screen.Screen {
+    hyprhand.screen.Screen { window: a_window(title), items: items.clone(), photo: .None, signature: signature.clone() }
+}
+
+fn home() -> hyprhand.screen.Screen { a_screen("home", "Home", [an_item("e1", "push button", "Documents", [])]) }
+
+fn picked(option: str, confidence: f64) -> str { "{\"choice\": \"$option\", \"confidence\": $confidence, \"probabilities\": {\"$option\": $confidence}}" }
+
+fn reply(satisfied: f64, answers: str) -> hyprhand.jev.Answers fails { hyprhand.Problem } {
+    hyprhand.jev.read_answers("{\"answers\": {\"satisfied\": {\"noul\": $satisfied}, $answers}, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 2}}", 1)?
+}
+
+fn plan(goal: str, given: Vec<str>, steps: u64) -> Assignment {
+    Assignment { goal: goal.clone(), inputs: inputs_of(goal, given), steps: steps, min_confidence: MIN_CONFIDENCE, dry_run: false }
+}
+
+fn turn(mut r: Run, screen: hyprhand.screen.Screen, satisfied: f64, answers: str) -> Option<Deed> fails { hyprhand.Problem } {
+    let .Some(request) = r.see(.Some(screen.clone()), "now") else { return .None }
+    r.decide(screen, request.state, reply(satisfied, answers)?)?
+}
+
+fn previous_actions(r: Run) -> str { hyprhand.hypr.field(hyprhand.hypr.field(r.requests[r.requests.len() - 1], "state"), "previous_actions").encode() }
+
+test "a round trip is reported back to the model and finishes as done" {
+    let r = run(plan("Open Documents, then go back", [], 25), "w1")
+    assert turn(mut r, home(), 0.0, "\"kind\": ${picked("click_item", 0.95)}, \"item\": ${picked("e1", 0.95)}")? is .Some(.Click { .. })
+    let second = turn(mut r, a_screen("docs", "Documents", [an_item("e1", "push button", "Back", [])]), 0.0, "\"kind\": ${picked("go_back", 0.95)}")?
+    assert (if second is .Some(.Press { target: _, combo }) { combo.clone() } else { "" }) == "alt+Left"
+    assert turn(mut r, home(), 0.9, "\"kind\": ${picked("none", 0.95)}")? is .None
+    assert r.status == .Done
+    assert r.tokens == 36
+    assert r.requests.len() == 3
+    let told: Vec<str> = ["click push button \"Documents\" (top-left) → window title \"Documents\"", "go_back → window title \"Home\", back to the screen from before step 1"]
+    assert previous_actions(r) == std.json.encode(told)
+}
+
+test "low confidence stops with alternatives before acting" {
+    let r = run(plan("Open Documents", [], 25), "w1")
+    let kind = "{\"choice\": \"click_item\", \"confidence\": 0.3, \"probabilities\": {\"scroll_down\": 0.28, \"click_item\": 0.3}}"
+    assert turn(mut r, home(), 0.0, "\"kind\": $kind, \"item\": ${picked("e1", 0.95)}")? is .None
+    assert r.status == .Unsure
+    assert r.alternatives == ["click_item 0.30", "scroll_down 0.28"]
+}
+
+test "a dry run decides once and does not act" {
+    let r = run(Assignment { dry_run: true, ..plan("Open Documents", [], 25) }, "w1")
+    assert turn(mut r, home(), 0.0, "\"kind\": ${picked("click_item", 0.95)}, \"item\": ${picked("e1", 0.95)}")? is .None
+    assert r.status == .DryRun
+    assert r.steps.len() == 1
+    assert !r.is_open()
+}
+
+test "a screen that never changes ends as stuck, a closed window ends the run" {
+    let r = run(plan("Find the end", [], 25), "w1")
+    let turns: u64 = 0
+    while r.is_open() {
+        let _ = turn(mut r, home(), 0.0, "\"kind\": ${picked("scroll_down", 0.95)}")?
+        turns += 1
+    }
+    assert r.status == .Stuck
+    assert turns <= 5
+    let other = run(plan("Close it", [], 25), "w1")
+    assert turn(mut other, home(), 0.0, "\"kind\": ${picked("press_escape", 0.95)}")? is .Some(_)
+    assert other.see(.None, "now") is .None
+    assert other.status == .WindowClosed
+}
+
+test "only quoted or provided text can be typed" {
+    let field = an_item("e2", "entry", "Search", ["editable"])
+    let r = run(plan("Search for \"hyprhand\"", ["user=joscha"], 25), "w1")
+    assert [i.describe() for i in r.assignment.inputs] == ["user: \"joscha\"", "\"hyprhand\""]
+    let deed = turn(mut r, a_screen("a", "Home", [field.clone()]), 0.0, "\"kind\": ${picked("type_input", 0.95)}, \"item\": ${picked("e2", 0.95)}, \"input\": ${picked("1", 0.95)}")?
+    assert (if deed is .Some(.Type { target: _, text }) { text.clone() } else { "" }) == "hyprhand"
+    let refused = try turn(mut r, a_screen("b", "Home", [field]), 0.0, "\"kind\": ${picked("type_input", 0.95)}, \"input\": ${picked("2", 0.95)}")
+    assert refused is .Err(_)
+}
+
+test "scores become verdicts" {
+    assert [verdict_word(score) for score in [0.92f64, 0.5, 0.02]] == ["yes", "unsure", "no"]
+}
+
+const KINDS: [str; 9] = ["click_item", "type_input", "press_enter", "press_escape", "go_back", "scroll_down", "scroll_up", "wait", "none"]
+
+fn wanders(mut t: std.Tape) -> bool {
+    let r = run(plan("Write \"hello\"", [], 12), "w1")
+    let done: Vec<str> = []
+    let turns: u64 = 0
+    while r.is_open() {
+        turns += 1
+        let place = "s${t.pick(3)}"
+        let kind = KINDS[t.pick(9)]
+        let confidence = t.pick(11).to_f64() / 10.0
+        let satisfied = t.pick(11).to_f64() / 10.0
+        let answers = "\"kind\": ${picked(kind, confidence)}, \"item\": ${picked("e1", 1.0)}, \"input\": ${picked("0", 1.0)}"
+        let deed = turn(mut r, a_screen(place, "Home", [an_item("e1", "entry", "Name", ["editable"])]), satisfied, answers) catch { _ => return false }
+        if deed is .None {
+            if r.is_open() { return false }
+            continue
+        }
+        if r.steps.len() != turns { return false }
+        if confidence < MIN_CONFIDENCE || satisfied >= 0.8 || kind == "none" || r.over { return false }
+        if deed is .Some(.Type { target: _, text }) { if text != "hello" { return false } }
+        done.push("$place $kind")
+    }
+    for deed in done { if [d.clone() for d in done if d == deed].len() > 4 { return false } }
+    turns <= 12 && (r.over || r.steps.len() == 12)
+}
+
+test "whatever the model answers, the run ends, acts only on sure answers and does not loop" {
+    verify.property(name: "autopilot walks", seed: 494, trials: 400) { mut t => wanders(mut t) }
+}
+
+fn stuck_reason(places: Vec<str>, kinds: Vec<str>) -> str fails { hyprhand.Problem } {
+    let r = run(plan("Find the end", [], 25), "w1")
+    let turns: u64 = 0
+    while r.is_open() {
+        let _ = turn(mut r, a_screen(places[turns % places.len()], "Home", []), 0.0, "\"kind\": ${picked(kinds[turns % kinds.len()], 0.95)}")?
+        turns += 1
+    }
+    r.reason ?? "ran out of steps"
+}
+
+test "being stuck is noticed on a still screen and on a loop between screens" {
+    assert stuck_reason(["home"], ["scroll_down", "scroll_up"])? == "the screen stayed the same for 3 actions"
+    assert stuck_reason(["home", "list"], ["scroll_down", "scroll_up"])? == "kept choosing actions that lead back to the same screen, last: scroll_down"
+}
+
+test "a lone quote does not hide the text that follows it" {
+    assert [i.value.clone() for i in inputs_of("Set 27\" and type “hello”", [])] == ["hello"]
+    assert [i.value.clone() for i in inputs_of("Type \"\" or \"grüße\"", [])] == [" or "]
+}

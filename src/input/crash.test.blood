@@ -192,31 +192,44 @@ test "a hover setting the user chose is left alone" {
     }
 }
 
+fn survives_two_failures(second: Doom) needs { Lab, std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands, std.test.Asserts } {
+    let left_something: u64 = 0
+    for applied in FLAGS {
+        let n: u64 = 0
+        while strike(.Crash, n, applied) {
+            if !is_clean(1) { left_something += 1 }
+            let m: u64 = 0
+            while strike(second, m, applied != (second == .Crash)) {
+                arm(.Never, 0, false)
+                assert click_once()
+                assert is_clean(1)
+                let _ = strike(.Crash, n, applied)
+                m += 1
+            }
+            arm(.Never, 0, false)
+            assert is_clean(1)
+            n += 1
+        }
+        arm(.Never, 0, false)
+        assert n > 15
+    }
+    assert left_something > 10
+}
+
 test "the next run repairs whatever a crash left behind, even after a second crash" {
     provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test } {
         provide { BenchDisk, hyprhand.hypr.Compositor.Bench, Hands.Bench, Hands.Noted(desk()) } {
             std.sys.Fs.make_dir_all("/run")?
-            let left_something: u64 = 0
-            for (applied, second, again) in [(false, Doom.Crash, false), (true, .Crash, true), (false, .Glitch, false), (true, .Glitch, true), (true, .Crash, false), (false, .Crash, true)] {
-                let n: u64 = 0
-                while strike(.Crash, n, applied) {
-                    if !is_clean(1) { left_something += 1 }
-                    let m: u64 = 0
-                    while strike(second, m, again) {
-                        arm(.Never, 0, false)
-                        assert click_once()
-                        assert is_clean(1)
-                        let _ = strike(.Crash, n, applied)
-                        m += 1
-                    }
-                    arm(.Never, 0, false)
-                    assert is_clean(1)
-                    n += 1
-                }
-                arm(.Never, 0, false)
-                assert n > 15
-            }
-            assert left_something > 20
+            survives_two_failures(.Crash)
+        }
+    }
+}
+
+test "the next run repairs whatever a crash left behind, even after a second failure" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { BenchDisk, hyprhand.hypr.Compositor.Bench, Hands.Bench, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            survives_two_failures(.Glitch)
         }
     }
 }

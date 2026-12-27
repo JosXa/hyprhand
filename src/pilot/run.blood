@@ -80,19 +80,25 @@ fn given_input(entry: str) -> Input {
     if parts.len() == 2 && is_name(parts[0]) { Input { name: .Some(parts[0].clone()), value: parts[1].clone() } } else { Input { name: .None, value: entry.clone() } }
 }
 
+fn opens_curly(goal: str, at: u64) -> bool { at + 3 <= goal.len() && goal.byte(at) == 0xe2 && goal.byte(at + 1) == 0x80 && goal.byte(at + 2) == 0x9c }
+
 fn quoted_texts(goal: str) -> Vec<str> {
     let found: Vec<str> = []
-    let current: Option<str> = .None
-    let closing = ""
-    for c in goal.chars() {
-        let letter = std.text.from_scalar(c)
-        if current is .Some(so_far) {
-            if letter != closing { current = .Some("$so_far$letter"); continue }
-            if so_far != "" { found.push(so_far.clone()) }
-            current = .None
-        } else if letter == "\"" || letter == "“" {
-            closing = if letter == "“" { "”" } else { "\"" }
-            current = .Some("")
+    let at: u64 = 0
+    while at < goal.len() {
+        let curly = opens_curly(goal, at)
+        if !curly && goal.byte(at) != 34 {
+            at += 1
+            continue
+        }
+        let start = at + if curly { 3 } else { 1 }
+        let closing = if curly { "”" } else { "\"" }
+        let length = std.text.find(goal[start..goal.len()], closing) catch { _ => 0 }
+        if length > 0 {
+            found.push(goal[start..start + length].clone())
+            at = start + length + closing.len()
+        } else {
+            at = start
         }
     }
     found

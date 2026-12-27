@@ -25,3 +25,8 @@ test "ancestry ends at the first unknown process and survives a loop" {
         assert !is_named(9, "p9", known)
     }
 }
+
+test "a program replaced while it runs is still found where it was installed" {
+    assert installed_path("/opt/hyprhand (deleted)") == "/opt/hyprhand"
+    assert installed_path("/opt/hyprhand") == "/opt/hyprhand"
+}

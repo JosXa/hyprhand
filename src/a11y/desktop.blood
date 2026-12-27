@@ -10,10 +10,6 @@ const ACTION_LIMIT: i64 = 64
 const DBUS: str = "org.freedesktop.DBus"
 const PROPERTIES: str = "org.freedesktop.DBus.Properties"
 
-fn hang_up(move line: std.sync.Mutex<hyprhand.dbus.Bus>) needs { std.sys.Net } {
-    hyprhand.dbus.Bus.close(std.sync.Mutex.into_inner(move line))
-}
-
 fn bus_call(member: str, interface: str, move args: Vec<hyprhand.dbus.Value>) -> hyprhand.dbus.Call {
     hyprhand.dbus.Call { destination: "org.a11y.Bus", path: "/org/a11y/bus", interface: interface.clone(), member: member.clone(), args: move args }
 }

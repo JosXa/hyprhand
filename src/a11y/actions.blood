@@ -18,7 +18,8 @@ pub fn ActionError.message(e: ActionError) -> str {
 }
 
 fn find(target: Target) -> Node needs { Desktop } fails { ActionError } {
-    let .Some(node) = resolve(target.pid, target.path, target.role, target.name) else { fail .Stale }
+    let found = resolve(target.pid, target.path, target.role, target.name) catch { e => fail .Refused(unreachable(e)) }
+    let .Some(node) = found else { fail .Stale }
     node
 }
 

@@ -13,6 +13,21 @@ pub fn parse_stat(stat: str) -> Option<Process> {
     .Some(Process { pid: pid.to_u64(), parent: parent.to_u64(), name: stat[open + 1..stat.len() - tail.len() - 1].clone() })
 }
 
+pub fn parent() -> Option<u64> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.read_text("/proc/self/stat") catch { _ => return .None }
+    let .Some(process) = parse_stat(stat) else { return .None }
+    .Some(process.parent)
+}
+
+const REPLACED: str = " (deleted)"
+
+pub fn installed_path(running: str) -> str { if running.ends_with(REPLACED) { running[0..running.len() - REPLACED.len()].clone() } else { running.clone() } }
+
+pub fn own_program() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let running = std.sys.Process.self_path()?
+    if running.ends_with(REPLACED) { "/proc/self/exe" } else { running }
+}
+
 fn find(pid: u64, known: Vec<Process>) -> Option<Process> {
     for p in known { if p.pid == pid { return .Some(p.clone()) } }
     .None

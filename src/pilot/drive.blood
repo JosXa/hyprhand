@@ -9,6 +9,7 @@ const ZOOM: f64 = 3.0
 const ZOOM_MINIMUM: f64 = 420.0
 const ABSENT: f64 = 0.1
 const NOTCHES: u64 = 5
+const LONGEST_PAUSE: i64 = 3_600_000
 
 pub bundle Cockpit = {
     std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, http.Client,
@@ -40,6 +41,7 @@ fn perform(me: hyprhand.act.Me, deed: Deed) needs { Cockpit } fails { hyprhand.P
 fn advance(me: hyprhand.act.Me, mut r: Run, anchor: hyprhand.hypr.Window) needs { Cockpit } fails { hyprhand.Problem } {
     let account = hyprhand.jev.account()
     while r.is_open() {
+        me.assert_wanted()?
         let screen = hyprhand.screen.read_screen(me, anchor, .WithoutItems, false)?
         let .Some(request) = r.see(screen, wall_text()) else { return }
         let .Some(seen) = screen else { return }
@@ -61,8 +63,13 @@ pub fn drive(me: hyprhand.act.Me, assignment: Assignment, window: Option<str>) -
     let fields = r.summary(log)
     let report = hyprhand.json.object(fields)
     fields.push(("requests", hyprhand.json.list(r.requests)))
-    me.agent.save_run(log, std.json.Value.encode(hyprhand.json.object(fields)))?
-    for w in hyprhand.hypr.list_windows(true)? { if w.id == r.window { me.agent.remember_window(w.address)? } }
+    if (try me.agent.save_run(log, std.json.Value.encode(hyprhand.json.object(fields)))) is .Err(e) { report = hyprhand.json.with_field(report, "logProblem", hyprhand.json.words(e.why)) }
+    let windows: Vec<hyprhand.hypr.Window> = hyprhand.hypr.list_windows(true) catch { _ => [] }
+    for w in windows {
+        if w.id != r.window { continue }
+        me.agent.remember_window(w.address) catch { _ => {} }
+        break
+    }
     report
 }
 
@@ -74,7 +81,12 @@ fn truth(name: str, instructions: str) -> hyprhand.jev.Asked { hyprhand.jev.Aske
 
 fn spot(instructions: str) -> hyprhand.jev.Asked { hyprhand.jev.Asked { name: "spot", question: .Spot { instructions: instructions.clone() } } }
 
-struct Look { present: f64, edges: hyprhand.capture.Edges, confidence: f64, millis: i64 }
+struct Look { present: f64, marked: Option<hyprhand.jev.Marked>, millis: i64 }
+
+fn Look.mark(l: Look) -> hyprhand.jev.Marked fails { hyprhand.Problem } {
+    let .Some(marked) = l.marked else { fail hyprhand.problem("Jev did not say where the control is") }
+    marked.clone()
+}
 
 fn look_for(account: hyprhand.jev.Account, description: str, photo: hyprhand.screen.Photo, picture: str, state: Vec<(str, std.json.Value)>) -> Look
     needs { http.Client, std.sys.Clock }
@@ -85,8 +97,7 @@ fn look_for(account: hyprhand.jev.Account, description: str, photo: hyprhand.scr
         questions: [truth("present", "Is ${std.json.encode(description)} visible in `$picture`?"), spot("$description in `$picture`")],
         pictures: [hyprhand.jev.Picture { name: picture.clone(), jpeg: photo.jpeg.clone() }],
     })?
-    let marked = answers.spot("spot")?
-    Look { present: answers.truth("present")?, edges: marked.edges, confidence: marked.confidence, millis: answers.millis }
+    Look { present: answers.truth("present")?, marked: (try answers.spot("spot")).ok(), millis: answers.millis }
 }
 
 fn spot_by_vision(description: str, window: hyprhand.hypr.Window, least: f64) -> Found
@@ -99,22 +110,24 @@ fn spot_by_vision(description: str, window: hyprhand.hypr.Window, least: f64) ->
     let first = look_for(account, description, whole, "screen", [("window", title_card(window)), ("screen", hyprhand.json.words("screen"))])?
     let wanted = std.json.encode(description)
     if first.present < ABSENT { fail hyprhand.problem("Jev does not see $wanted in ${window.id} (visible ${std.text.fmt_f64_fixed(first.present, 2)})") }
-    let part = hyprhand.capture.zoom_around(whole.to_window(first.edges), window.bounds.w.to_f64(), window.bounds.h.to_f64(), ZOOM, ZOOM_MINIMUM)
+    let part = hyprhand.capture.zoom_around(whole.to_window(first.mark()?.edges), window.bounds.w.to_f64(), window.bounds.h.to_f64(), ZOOM, ZOOM_MINIMUM)
     let zoomed = snapshot.photo(.Some(part))?
     let second = look_for(account, description, zoomed, "zoomed", [
         ("window", title_card(window)), ("zoomed", hyprhand.json.words("zoomed")),
         ("note", hyprhand.json.words("`zoomed` is an enlarged part of the window around where the control probably is.")),
     ])?
-    let bounds = zoomed.to_screen(second.edges)
-    let (x, y) = bounds.center()
     if second.present < least {
+        let (x, y) = whole.to_screen(first.mark()?.edges).center()
         fail hyprhand.problem("Jev found something for $wanted at $x,$y in ${window.id}, but a close look rejected it (${std.text.fmt_f64_fixed(second.present, 2)})")
     }
+    let mark = second.mark()?
+    let bounds = zoomed.to_screen(mark.edges)
+    let (x, y) = bounds.center()
     Found {
         target: hyprhand.target.Aim { x: x, y: y, bounds: .Some(bounds), window: .Some(window.clone()), element: .None, label: .None },
         report: hyprhand.json.object([
             ("target", hyprhand.json.words("$x,$y")), ("via", hyprhand.json.words("vision")), ("confidence", hyprhand.json.number(second.present)),
-            ("bounds", hyprhand.json.box(bounds)), ("present", hyprhand.json.number(first.present)), ("box_confidence", hyprhand.json.number(second.confidence)),
+            ("bounds", hyprhand.json.box(bounds)), ("present", hyprhand.json.number(first.present)), ("box_confidence", hyprhand.json.number(mark.confidence)),
             ("window", hyprhand.json.words(window.id)), ("ms", hyprhand.json.whole(first.millis + second.millis)),
         ]),
     }
@@ -182,7 +195,8 @@ pub fn wait_for(me: hyprhand.act.Me, condition: str, window: Option<str>, limit_
     let began = std.sys.Clock.now().to_i64()
     let checks: i64 = 0
     let last = "none"
-    while std.sys.Clock.now().to_i64() - began < limit_millis * 1_000_000 {
+    while (std.sys.Clock.now().to_i64() - began) / 1_000_000 < limit_millis {
+        me.assert_wanted()?
         match try judge(me, condition, window) {
             .Ok(verdict) => {
                 checks += 1
@@ -197,7 +211,7 @@ pub fn wait_for(me: hyprhand.act.Me, condition: str, window: Option<str>, limit_
                 last = "no, ${e.why}"
             },
         }
-        pause(interval_millis * 1_000_000)
+        pause(std.num.max(0, std.num.min(interval_millis, LONGEST_PAUSE)) * 1_000_000)
     }
     fail hyprhand.problem("Timed out after $limit_millis ms waiting for ${std.json.encode(condition)} (last: $last)")
 }

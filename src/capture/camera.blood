@@ -8,6 +8,10 @@ pub service Camera { fn grab(box: hyprhand.Box) -> Vec<u8> fails { hyprhand.Prob
 fn run_grim(box: hyprhand.Box, environment: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { hyprhand.Problem } {
     let command = std.sys.Command { args: ["-g", "${box.x},${box.y} ${box.w}x${box.h}", "-"], env: .Some(environment.clone()), timeout_ns: 10_000_000_000, ..std.sys.command("grim") }
     let output = std.sys.run_bytes(command, LARGEST_PICTURE) catch { e => fail hyprhand.problem("grim could not take the screenshot: $e") }
+    if output.status != .Code(0) || output.truncated || output.timed_out {
+        let why = std.text.trim(std.text.from_utf8_lossy(output.stderr))
+        fail hyprhand.problem("grim could not take the screenshot: ${if output.timed_out { "it did not finish" } else if why == "" { "it failed" } else { why }}")
+    }
     output.stdout
 }
 

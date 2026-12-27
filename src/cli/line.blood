@@ -175,6 +175,7 @@ pub fn settings(command: Command, input: Vec<Entry>) -> Settings fails { hyprhan
     let out = Settings { names: [], values: [] }
     for spec in command.options {
         let values = values_for(input, spec.name)
+        if !spec.required { values = [value.clone() for value in values if value != .Some("")] }
         if values.len() == 0 {
             let .Some(fallback) = spec.fallback else {
                 if !spec.required { continue }
