@@ -16,7 +16,7 @@ Give your coding agent hands on your [Hyprland](https://hyprland.org) desktop. I
 
 ## Install
 
-hyprhand is [houseplant software](https://www.hannahilea.com/blog/houseplant-programming) 🪴: "tiny software just for yourself", as Hannah Robertson puts it. It grows on my desktop (CachyOS, Hyprland, three monitors), and I tend it when a leaf wilts or it outgrows its pot. Cuttings are welcome: take one and let your agent repot it on your machine. From then on it is yours to water, because "once a plant/code has taken up residence in your home, it is no longer my responsibility." Pull requests may or may not take root. Happy growing!
+hyprhand is [houseplant software](https://www.hannahilea.com/blog/houseplant-programming) 🪴: "tiny software just for yourself", as Hannah Robertson puts it. It grows on my desktop (CachyOS, Hyprland, three monitors), and I tend it when a leaf wilts or it outgrows its pot. Cuttings are welcome: take one and let your agent repot it on your machine. From then on, it's yours to water. Pull requests may or may not take root. Happy growing!
 
 ```bash
 git clone https://github.com/JosXa/hyprhand.git ~/hyprhand
