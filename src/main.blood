@@ -34,7 +34,7 @@ fn answer(argv: Vec<str>) -> str
 pub fn main() -> u8 fails { std.sys.IoError, hyprhand.wayland.Error } {
     provide {
         std.sys.Host, std.tasks.PoolTasks, http.DnsLookup,
-        http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, ..http.ClientReactorConfig.default() }),
+        http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, ..http.ClientReactorConfig.default() }),
         hyprhand.wayland.Kernel, std.Unsafe
     } {
         let argv: Vec<str> = []

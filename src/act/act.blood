@@ -110,13 +110,20 @@ pub fn Me.drag(me: Me, from: hyprhand.target.Aim, to: hyprhand.target.Aim, butto
 
 fn enter() -> Vec<hyprhand.input.Combo> fails { hyprhand.Problem } { hyprhand.input.parse_combos(["Return"])? }
 
+fn Me.give_focus(me: Me, target: Option<hyprhand.target.Aim>) needs { Body } fails { hyprhand.Problem } {
+    let .Some(t) = target else { return }
+    let .Some(element) = t.element else { return }
+    if (try hyprhand.a11y.focus(handle(element))) is .Err(_) { me.desk.click(t.x, t.y, .Left, 1)? }
+    std.sys.Clock.sleep(std.time.Duration { ns: 40_000_000 })
+}
+
+fn Me.submit(me: Me, target: Option<hyprhand.target.Aim>, combos: Vec<hyprhand.input.Combo>, address: Option<str>) needs { Body } fails { hyprhand.Problem } {
+    me.give_focus(target)?
+    hyprhand.input.press_keys(combos, address)?
+}
+
 fn Me.type_with_keys(me: Me, target: Option<hyprhand.target.Aim>, text: str, submit: bool, address: Option<str>) needs { Body } fails { hyprhand.Problem } {
-    if target is .Some(t) {
-        if t.element is .Some(element) {
-            if (try hyprhand.a11y.focus(handle(element))) is .Err(_) { me.desk.click(t.x, t.y, .Left, 1)? }
-            std.sys.Clock.sleep(std.time.Duration { ns: 40_000_000 })
-        }
-    }
+    me.give_focus(target)?
     hyprhand.input.type_text(text, address)?
     if submit { hyprhand.input.press_keys(enter()?, address)? }
 }
@@ -137,7 +144,7 @@ pub fn Me.type_text(me: Me, target: Option<hyprhand.target.Aim>, text: str, how:
                     .Ok(now) => {
                         if how.submit {
                             let combos = enter()?
-                            me.desk.with_real_input(grip) { try hyprhand.input.press_keys(combos, address) }?
+                            me.desk.with_real_input(grip) { try me.submit(target, combos, address) }?
                         }
                         let report = std.json.object()
                         report.push("delivered", words(if how.submit { "accessibility+keyboard" } else { "accessibility" }))

@@ -328,6 +328,7 @@ pub fn invoke(name: str, input: Vec<hyprhand.cli.Entry>, chosen: Option<str>) ->
     let .Some(command) = hyprhand.cli.find_command(hyprhand.cli.commands(), name) else { fail hyprhand.problem("Unknown command \"$name\"") }
     let given = hyprhand.cli.settings(command, input)?
     let session = hyprhand.session.open_session()?
+    std.sys.Fs.make_dir_all(session.state_dir()) catch { e => fail hyprhand.problem("Cannot create ${session.state_dir()}: $e") }
     let agent = hyprhand.agent.identify(chosen, session.state_dir())
     let desk = hyprhand.input.Desk { directory: session.state_dir(), signature: session.signature.clone(), nested: session.nested, restores: !switched_off("HYPRHAND_RESTORE") }
     let troupe = hyprhand.cursors.Troupe { directory: session.state_dir(), display: session.display_socket(), name: agent.name.clone(), color: agent.color.clone(), complains: std.sys.Env.var_non_empty("HYPRHAND_DEBUG") is .Some(_) }
