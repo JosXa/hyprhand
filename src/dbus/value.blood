@@ -197,11 +197,11 @@ fn single_end(signature: [u8], from: u64) -> u64 fails { Malformed } {
     let close: u8 = if kind == '(' { ')' } else { '}' }
     let at = from + 1
     while at < signature.len() && signature[at] != close { at = single_end(signature, at)? }
-    if at >= signature.len() { fail Malformed {} }
+    if at >= signature.len() || at == from + 1 { fail Malformed {} }
     at + 1
 }
 
-const MAX_DEPTH: u64 = 32
+const MAX_DEPTH: u64 = 64
 
 fn read_one(data: [u8], mut c: Cursor, signature: [u8], depth: u64) -> Value fails { Malformed } {
     if depth > MAX_DEPTH || signature.len() == 0 { fail Malformed {} }

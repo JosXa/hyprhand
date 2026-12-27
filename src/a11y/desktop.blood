@@ -5,6 +5,7 @@ pub service Desktop {
 }
 
 const PATIENCE: i64 = 2_000_000_000
+const ACTION_LIMIT: i64 = 64
 const DBUS: str = "org.freedesktop.DBus"
 const PROPERTIES: str = "org.freedesktop.DBus.Properties"
 
@@ -40,6 +41,11 @@ pub fn root() -> Node { Node { peer: "org.a11y.atspi.Registry", path: "/org/a11y
 fn Node.ask(n: Node, interface: str, member: str, move args: Vec<hyprhand.dbus.Value>) -> Option<hyprhand.dbus.Value> needs { Desktop } {
     let reply = Desktop.call(n.peer, n.path, "org.a11y.atspi.$interface", member, args) catch { _ => return .None }
     if reply.len() == 0 { .None } else { .Some(reply[0].clone()) }
+}
+
+fn Node.command(n: Node, interface: str, member: str, move args: Vec<hyprhand.dbus.Value>) -> bool needs { Desktop } fails { ActionError } {
+    let reply = Desktop.call(n.peer, n.path, "org.a11y.atspi.$interface", member, args) catch { e => fail ActionError.Unclear(e.message()) }
+    reply.len() > 0 && (reply[0].as_bool() ?? false)
 }
 
 fn Node.property(n: Node, interface: str, name: str) -> Option<hyprhand.dbus.Value> needs { Desktop } {
@@ -101,14 +107,14 @@ pub fn Node.states(n: Node) -> States needs { Desktop } {
 pub fn Node.extents(n: Node) -> Option<Rect> needs { Desktop } {
     let .Some(found) = n.ask("Component", "GetExtents", [.U32(1)]) else { return .None }
     let sides = found.items()
-    if sides.len() != 4 { return .None }
+    if hyprhand.dbus.signature_of(sides) != "iiii" { return .None }
     .Some(Rect { x: sides[0].as_i64() ?? 0, y: sides[1].as_i64() ?? 0, w: sides[2].as_i64() ?? 0, h: sides[3].as_i64() ?? 0 })
 }
 
 pub fn Node.actions(n: Node) -> Vec<str> needs { Desktop } {
     let count = (n.property("Action", "NActions") ?? .I32(0)).as_i64() ?? 0
     let names: Vec<str> = []
-    for i in 0..count { names.push((n.ask("Action", "GetName", [.I32(i.to_i32())]) ?? .Str("")).as_str() ?? "") }
+    for i in 0..std.num.min(count, ACTION_LIMIT) { names.push((n.ask("Action", "GetName", [.I32(i.to_i32())]) ?? .Str("")).as_str() ?? "") }
     names
 }
 

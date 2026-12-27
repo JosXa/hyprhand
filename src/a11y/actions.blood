@@ -6,12 +6,14 @@ pub enum ActionError {
     Stale
     Unsupported(str)
     Refused(str)
+    Unclear(str)
 }
 
 pub fn ActionError.message(e: ActionError) -> str {
     match e {
         .Stale => "Element is stale; run observe again",
         .Unsupported(reason) | .Refused(reason) => reason.clone(),
+        .Unclear(reason) => "The application did not confirm, so the change may or may not have happened: $reason",
     }
 }
 
@@ -22,21 +24,21 @@ fn find(target: Target) -> Node needs { Desktop } fails { ActionError } {
 
 fn is_selectable(role: str) -> bool { role == "list item" || role == "tree item" || role == "table cell" || role == "page tab" }
 
+pub fn preferred_actions() -> Vec<str> { ["click", "press", "activate", "jump", "toggle", "open", "select", "expand or contract"] }
+
 pub fn choose_action(names: Vec<str>, role: str, wanted: Option<str>) -> Option<u64> {
     let order: Vec<str> = if wanted is .Some(name) {
         [std.text.lower(name)]
     } else if is_selectable(role) {
         ["click", "press", "activate", "jump", "open"]
     } else {
-        ["click", "press", "activate", "jump", "toggle", "open", "select", "expand or contract"]
+        preferred_actions()
     }
     for choice in order {
         for i in 0..names.len() { if std.text.lower(names[i]) == choice { return .Some(i) } }
     }
     .None
 }
-
-fn accepted(reply: Option<hyprhand.dbus.Value>) -> bool { if reply is .Some(value) { value.as_bool() ?? false } else { false } }
 
 pub fn act(target: Target, wanted: Option<str>) -> str needs { Desktop } fails { ActionError } {
     let node = find(target)?
@@ -46,20 +48,22 @@ pub fn act(target: Target, wanted: Option<str>) -> str needs { Desktop } fails {
         fail .Unsupported("No matching accessibility action (available: [$available])")
     }
     let name = names[index].clone()
-    if !accepted(node.ask("Action", "DoAction", [.I32(index.to_i32())])) { fail .Refused("Application refused the action $name") }
+    if !node.command("Action", "DoAction", [.I32(index.to_i32())])? { fail .Refused("Application refused the action $name") }
     name
 }
 
 pub fn set_text(target: Target, text: str, append: bool) -> Option<str> needs { Desktop } fails { ActionError } {
     let node = find(target)?
     if !node.offers("EditableText") { fail .Unsupported("Element has no editable text interface") }
+    let length = std.text.char_count(text)
+    if append && length != text.len() { fail .Unsupported("Applications disagree on the length of appended non-ASCII text") }
     let done = if append {
         let end = (node.property("Text", "CharacterCount") ?? .I32(0)).as_i64() ?? 0
-        node.ask("EditableText", "InsertText", [.I32(end.to_i32()), .Str(text.clone()), .I32(std.text.char_count(text).to_i32())])
+        node.command("EditableText", "InsertText", [.I32(end.to_i32()), .Str(text.clone()), .I32(length.to_i32())])?
     } else {
-        node.ask("EditableText", "SetTextContents", [.Str(text.clone())])
+        node.command("EditableText", "SetTextContents", [.Str(text.clone())])?
     }
-    if !accepted(done) { fail .Unsupported("Application refused the text change") }
+    if !done { fail .Unsupported("Application refused the text change") }
     node.text()
 }
 
@@ -72,7 +76,7 @@ pub fn set_value(target: Target, value: f64) -> Option<Range> needs { Desktop } 
 
 pub fn focus(target: Target) needs { Desktop } fails { ActionError } {
     let node = find(target)?
-    if !accepted(node.ask("Component", "GrabFocus", [])) { fail .Unsupported("Application refused focus") }
+    if !node.command("Component", "GrabFocus", [])? { fail .Unsupported("Application refused focus") }
 }
 
 pub struct Reading { text: Option<str>, states: Vec<str>, value: Option<Range> }

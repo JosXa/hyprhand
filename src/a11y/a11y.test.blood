@@ -69,7 +69,7 @@ test "acting presses the named button and refuses an element that changed" {
         assert act(Target { pid: 77, path: [0, 0], role: "button", name: "Save" }, .None)? == "Press"
         assert (act(Target { pid: 77, path: [0, 0], role: "button", name: "Delete" }, .None) catch { e => e.message() }) == "Element is stale; run observe again"
         assert (act(Target { pid: 77, path: [0, 0], role: "button", name: "Save" }, .Some("open")) catch { e => e.message() }) == "No matching accessibility action (available: [describe, Press])"
-        assert (focus(Target { pid: 77, path: [0, 3], role: "entry", name: "Body" }) catch { e => assert e.message() == "Application refused focus" }) == ()
+        assert (try focus(Target { pid: 77, path: [0, 3], role: "entry", name: "Body" })) is .Err(.Unclear(_))
     }
 }
 
@@ -93,4 +93,52 @@ test "a window is matched by title, then by size and focus" {
 test "long text is cut between characters" {
     assert clip("grüße", 3) == "grü"
     assert clip("ab", 3) == "ab"
+}
+
+layer Desktop.Editor(length_answer: Option<bool>): Desktop {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        match member {
+            "GetConnectionUnixProcessID" => [.U32(77)],
+            "GetChildAtIndex" => [.Fields { items: [.Str(":1.5"), .Path("/field")] }],
+            "GetRole" => [.U32(79)],
+            "GetInterfaces" => [.List { element: "s", items: [.Str("org.a11y.atspi.EditableText")] }],
+            "InsertText" | "SetTextContents" => if length_answer is .Some(answer) { [.Bool(answer)] } else { fail hyprhand.dbus.Error.TimedOut },
+            "GetExtents" => [.Fields { items: [.I64(9223372036854775807), .I64(0), .I64(1), .I64(1)] }],
+            "GetText" => [.Str("done")],
+            "Get" => match args[1].as_str() ?? "" { "ChildCount" => [.I32(1)], "Name" => [.Str("Body")], "NActions" => [.I32(2147483647)], _ => [.I32(4)] },
+            _ => fail hyprhand.dbus.Error.TimedOut,
+        }
+    }
+}
+
+fn body() -> Target { Target { pid: 77, path: [0], role: "entry", name: "Body" } }
+
+fn write_text(text: str, append: bool) -> str needs { Desktop } {
+    match try set_text(body(), text, append) {
+        .Ok(_) => "written",
+        .Err(.Unsupported(_)) => "type it instead",
+        .Err(.Unclear(_)) => "unclear",
+        .Err(_) => "failed",
+    }
+}
+
+test "text is typed instead only when the application certainly did not take it" {
+    provide { Desktop.Editor(.Some(true)) } {
+        assert write_text("hello", false) == "written"
+        assert write_text("hello", true) == "written"
+        assert write_text("grüße", false) == "written"
+        assert write_text("grüße", true) == "type it instead"
+    }
+    provide { Desktop.Editor(.Some(false)) } { assert write_text("hello", true) == "type it instead" }
+    provide { Desktop.Editor(.None) } {
+        assert write_text("hello", true) == "unclear"
+        assert write_text("hello", false) == "unclear"
+    }
+}
+
+test "absurd answers from an application are ignored or bounded" {
+    provide { Desktop.Editor(.None) } {
+        assert root().extents() is .None
+        assert root().actions().len() == 64
+    }
 }

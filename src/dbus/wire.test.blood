@@ -1,35 +1,128 @@
 namespace hyprhand.dbus
 
-test "a nested call survives encoding and decoding" {
-    let args: Vec<Value> = [
-        .Byte(7), .I16(-2), .I32(-70000), .I64(-5_000_000_000), .F64(1.5), .Bool(true),
-        .List { element: "(so)", items: [.Fields { items: [.Str(":1.4"), .Path("/a/b")] }] },
-        .Variant { inner: [.List { element: "t", items: [] }] },
-        .Str("grüße"),
-    ]
-    let expected = signature_of(args)
-    let bytes = Call { destination: ":1.4", path: "/x", interface: "a.b", member: "Do", args }.encode(9)
-    assert frame_length(bytes.view_of())? == .Some(bytes.len())
-    let message = decode(bytes.view_of())?
-    assert message.member == "Do"
-    assert message.path == "/x"
-    assert signature_of(message.body) == expected
-    assert message.body[1].as_i64() == .Some(-2)
-    assert message.body[2].as_i64() == .Some(-70000)
-    assert message.body[3].as_i64() == .Some(-5_000_000_000)
-    assert message.body[6].items()[0].items()[1].as_str() == .Some("/a/b")
-    assert message.body[8].as_str() == .Some("grüße")
+const GLIB_REPLY: str = "6c0201016000000005000000200000000801670012796e7169787464626128736f2976617473670005017500090000000700feff0300000090eefeff00000000000efad5feffffff0900000000000000000000000000f83f0100000015000000040000003a312e3400000000040000002f612f6200016900ffffffff00000000070000006772c3bcc39f650002617300"
+
+fn unhex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() / 2 {
+        let value: u8 = 0
+        for c in [text.byte(i * 2), text.byte(i * 2 + 1)] { value = value * 16 + if c >= 'a' { c - 87 } else { c - 48 } }
+        out.push(value)
+    }
+    out
 }
 
-test "every truncated message is refused or incomplete" {
-    let bytes = Call { destination: ":1.4", path: "/x", interface: "a.b", member: "Do", args: [.Str("hello"), .U64(3)] }.encode(1)
-    for length in 16..bytes.len() {
-        assert (try decode(bytes.view_of()[0..length])) is .Err(_)
+fn sample() -> Vec<Value> {
+    [
+        .Byte(7), .I16(-2), .U16(3), .I32(-70000), .I64(-5_000_000_000), .U64(9), .F64(1.5), .Bool(true),
+        .List { element: "(so)", items: [.Fields { items: [.Str(":1.4"), .Path("/a/b")] }] },
+        .Variant { inner: [.I32(-1)] },
+        .List { element: "t", items: [] },
+        .Str("grüße"),
+        .Signature("as"),
+    ]
+}
+
+fn method(member: str, move args: Vec<Value>) -> Call { Call { destination: ":1.4", path: "/x", interface: "a.b", member: member.clone(), args: args } }
+
+test "values are laid out exactly as GLib lays them out" {
+    let glib = unhex(GLIB_REPLY)
+    let ours = method("Do", sample()).encode(9)
+    let start = open(ours.view_of())?.body_at
+    let body_length = ours.len() - start
+    assert body_length == 96
+    for i in 0..body_length { assert ours[start + i] == glib[glib.len() - body_length + i] }
+}
+
+test "a reply written by GLib is read back" {
+    let glib = unhex(GLIB_REPLY)
+    assert frame_length(glib.view_of())? == .Some(glib.len())
+    let .Values(values) = reply_in(glib.view_of(), 9) else {
+        assert false
+        return
     }
+    assert signature_of(values) == signature_of(sample())
+    assert values[1].as_i64() == .Some(-2)
+    assert values[4].as_i64() == .Some(-5_000_000_000)
+    assert values[8].items()[0].items()[1].as_str() == .Some("/a/b")
+    assert values[11].as_str() == .Some("grüße")
+    assert reply_in(glib.view_of(), 8) is .Unrelated
+}
+
+test "every truncated message is refused" {
+    let glib = unhex(GLIB_REPLY)
+    for length in 16..glib.len() {
+        let part = glib.view_of()[0..length]
+        assert !(reply_in(part, 9) is .Values(_))
+    }
+}
+
+test "a list of empty structures is refused instead of read forever" {
+    let c = Cursor { at: 0 }
+    assert (try read_all([8, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1], mut c, "a()")) is .Err(_)
 }
 
 test "socket path is found in bus addresses" {
     assert socket_path("unix:path=/run/user/1000/bus,guid=ab") == .Some("/run/user/1000/bus")
     assert socket_path("tcp:host=x;unix:guid=1,path=/b") == .Some("/b")
     assert socket_path("tcp:host=x") == .None
+}
+
+fn reply(serial: u32, kind: u8, text: str) -> Vec<u8> {
+    let fields = Value.List { element: "(yv)", items: [header_field(5, move .U32(serial)), header_field(8, move .Signature("s"))] }
+    let body: Vec<u8> = []
+    Value.Str(text.clone()).put(mut body)
+    let out: Vec<u8> = ['l', kind, 0, 1]
+    put_u32(mut out, body.len().to_u32())
+    put_u32(mut out, 1)
+    fields.put(mut out)
+    pad(mut out, 8)
+    for byte in body { out.push(byte) }
+    out
+}
+
+fn converse(incoming: Vec<Vec<u8>>, patience: i64) -> Vec<Result<str, str>>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError }
+{
+    let (near, far) = std.sys.Unix.pair()?
+    let bus = Bus { fd: move near, received: std.bytes.Bytes.new(), serial: 0 }
+    let heard: Vec<Result<str, str>> = []
+    for part in incoming { std.sys.Net.send(far, part.view_of()) catch { _ => {} } }
+    match try login(mut bus, 1000, std.sys.Clock.now().to_i64() + patience) {
+        .Ok(_) => {},
+        .Err(e) => heard.push(.Err(e.message())),
+    }
+    if heard.len() == 0 {
+        for _ in 0..2 {
+            match try bus.call(method("Ask", []), patience) {
+                .Ok(values) => heard.push(.Ok(values[0].as_str() ?? "")),
+                .Err(e) => heard.push(.Err(e.message())),
+            }
+        }
+    }
+    Bus.close(move bus)
+    std.sys.Net.close(move far) catch { _ => {} }
+    heard
+}
+
+const SOON: i64 = 40_000_000
+
+test "calls find their own reply among signals, garbage, foreign byte orders and late answers" {
+    provide { std.sys.Host } {
+        let foreign: Vec<u8> = ['B', SIGNAL, 0, 1, 0, 0, 0, 4, 0, 0, 0, 9, 0, 0, 0, 0, 1, 2, 3, 4]
+        let garbage = reply(2, RETURN, "x")
+        garbage[16] = 250
+        let heard = converse([
+            std.bytes.of_str("OK 1234\r\n"), reply(1, RETURN, ":1.7"),
+            reply(77, SIGNAL, "noise"), foreign, garbage, reply(1, RETURN, "late"), reply(2, RETURN, "first"), reply(3, ERROR, "nope"),
+        ], SOON)?
+        assert heard == [.Ok("first"), .Err(": nope")]
+    }
+}
+
+test "silence and a refused login are reported" {
+    provide { std.sys.Host } {
+        assert converse([std.bytes.of_str("REJECTED EXTERNAL\r\n")], SOON)? == [.Err("the bus refused the login: REJECTED EXTERNAL")]
+        assert converse([std.bytes.of_str("OK 1\r\n"), reply(1, RETURN, ":1.7")], SOON)? == [.Err("the bus did not answer in time"), .Err("the bus did not answer in time")]
+    }
 }

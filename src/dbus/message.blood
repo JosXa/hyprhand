@@ -16,12 +16,9 @@ pub struct Call {
 pub struct Message {
     pub kind: u8
     pub reply_to: u32
-    pub sender: str
-    pub path: str
-    pub interface: str
-    pub member: str
     pub error_name: str
-    pub body: Vec<Value>
+    pub signature: str
+    pub body_at: u64
 }
 
 fn header_field(code: u8, move value: Value) -> Value { .Fields { items: [.Byte(code), .Variant { inner: [value] }] } }
@@ -51,36 +48,40 @@ const MAX_MESSAGE: u64 = 134_217_728
 
 pub fn frame_length(data: [u8]) -> Option<u64> fails { Malformed } {
     if data.len() < 16 { return .None }
-    if data[0] != 'l' || data[3] != 1 { fail Malformed {} }
-    let c = Cursor { at: 4 }
-    let body = read_u32(data, mut c)?.to_u64()
-    c.at = 12
-    let fields = read_u32(data, mut c)?.to_u64()
-    let total = round_up(16 + fields, 8) + body
+    if (data[0] != 'l' && data[0] != 'B') || data[3] != 1 { fail Malformed {} }
+    let total = round_up(16 + length_at(data, 12), 8) + length_at(data, 4)
     if total > MAX_MESSAGE { fail Malformed {} }
     .Some(total)
 }
 
-pub fn decode(data: [u8]) -> Message fails { Malformed } {
+fn length_at(data: [u8], at: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..4 {
+        let place: u64 = if data[0] == 'l' { i } else { 3 - i }
+        value |= data[at + i].to_u64() << (place * 8)
+    }
+    value
+}
+
+pub fn open(data: [u8]) -> Message fails { Malformed } {
+    if data[0] != 'l' { fail Malformed {} }
     let c = Cursor { at: 12 }
     let fields = read_all(data, mut c, "a(yv)")?
     align(data, mut c, 8)?
-    let message = Message { kind: data[1], reply_to: 0, sender: "", path: "", interface: "", member: "", error_name: "", body: [] }
-    let signature = ""
+    let message = Message { kind: data[1], reply_to: 0, error_name: "", signature: "", body_at: c.at }
     for field in fields[0].items() {
         let parts = field.items()
-        let text = parts[1].as_str() ?? ""
         match parts[0].as_i64() ?? 0 {
-            1 => message.path = text,
-            2 => message.interface = text,
-            3 => message.member = text,
-            4 => message.error_name = text,
+            4 => message.error_name = parts[1].as_str() ?? "",
             5 => message.reply_to = (parts[1].as_i64() ?? 0).to_u32(),
-            7 => message.sender = text,
-            8 => signature = text,
+            8 => message.signature = parts[1].as_str() ?? "",
             _ => {},
         }
     }
-    message.body = read_all(data, mut c, signature)?
     message
+}
+
+pub fn Message.body(message: Message, data: [u8]) -> Vec<Value> fails { Malformed } {
+    let c = Cursor { at: message.body_at }
+    read_all(data, mut c, message.signature)?
 }

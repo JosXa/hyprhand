@@ -27,6 +27,7 @@ pub fn Request.string(move r: Request, value: str) -> Request {
 }
 
 pub fn Request.encode(r: Request) -> Vec<u8> {
+    assert r.body.len() + 8 < 65536
     let out: Vec<u8> = []
     put_word(mut out, r.object)
     put_word(mut out, ((r.body.len().to_u32() + 8) << 16) | r.opcode.to_u32())

@@ -4,6 +4,7 @@ pub enum Error {
     Refused(str)
     Remote { name: str, message: str }
     Protocol
+    Closed
     TimedOut
     Io(std.sys.IoError)
 }
@@ -13,6 +14,7 @@ pub fn Error.message(e: Error) -> str {
         .Refused(line) => "the bus refused the login: $line",
         .Remote { name, message } => "$name: $message",
         .Protocol => "the bus sent a malformed message",
+        .Closed => "the bus closed the connection",
         .TimedOut => "the bus did not answer in time",
         .Io(error) => "$error",
     }
@@ -45,19 +47,24 @@ fn fill(mut bus: Bus, deadline: i64) needs { std.sys.Net, std.sys.Poll, std.sys.
     let ready = hyprhand.net.wait_readable(bus.fd, deadline) catch { e => fail Error.Io(e) }
     if !ready { fail .TimedOut }
     let got = std.sys.Net.recv_upto(bus.fd, mut bus.received, 65536) catch { e => fail Error.Io(e) }
-    if got == 0 { fail .Protocol }
+    if got == 0 { fail .Closed }
+}
+
+fn line_end(data: [u8]) -> Option<u64> {
+    for i in 1..data.len() { if data[i - 1] == '\r' && data[i] == '\n' { return .Some(i + 1) } }
+    .None
 }
 
 fn login(mut bus: Bus, uid: u32, deadline: i64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     let id = hex("$uid")
     std.sys.Net.send(bus.fd, "\u{0}AUTH EXTERNAL $id\r\n") catch { e => fail Error.Io(e) }
-    loop {
-        if std.text.from_utf8_lossy(bus.received.view_of()).contains("\r\n") { break }
+    let end = loop {
+        if line_end(bus.received.view_of()) is .Some(at) { break at }
         fill(mut bus, deadline)?
     }
-    let line = std.text.from_utf8_lossy(bus.received.view_of())
+    let line = std.text.from_utf8_lossy(bus.received.view_of()[0..end])
     if !line.starts_with("OK ") { fail Error.Refused(line.trim()) }
-    bus.received.clear()
+    bus.received.consume(end)
     std.sys.Net.send(bus.fd, "BEGIN\r\n") catch { e => fail Error.Io(e) }
     let _ = bus.call(Call {
         destination: "org.freedesktop.DBus",
@@ -90,16 +97,19 @@ pub fn connect(address: str, uid: u32, timeout_ns: i64) -> Bus
     }
 }
 
-fn next(mut bus: Bus, deadline: i64) -> Message needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
-    loop {
-        let size = frame_length(bus.received.view_of()) catch { _ => fail Error.Protocol }
-        if size is .Some(length) && bus.received.len() >= length {
-            let message = decode(bus.received.view_of()[0..length]) catch { _ => fail Error.Protocol }
-            bus.received.consume(length)
-            return message
-        }
-        fill(mut bus, deadline)?
-    }
+enum Reply {
+    Unrelated
+    Values(Vec<Value>)
+    Failed(Error)
+}
+
+fn reply_in(frame: [u8], serial: u32) -> Reply {
+    let message = open(frame) catch { _ => return .Unrelated }
+    if message.reply_to != serial || (message.kind != RETURN && message.kind != ERROR) { return .Unrelated }
+    let body = message.body(frame) catch { _ => return Reply.Failed(Error.Protocol) }
+    if message.kind == RETURN { return Reply.Values(body) }
+    let detail = if body.get_view(0) is .Some(v) { v.as_str() ?? "" } else { "" }
+    Reply.Failed(Error.Remote { name: message.error_name, message: detail })
 }
 
 pub fn Bus.call(mut bus: Bus, call: Call, timeout_ns: i64) -> Vec<Value>
@@ -108,15 +118,19 @@ pub fn Bus.call(mut bus: Bus, call: Call, timeout_ns: i64) -> Vec<Value>
 {
     let deadline = std.sys.Clock.now().to_i64() + timeout_ns
     bus.serial += 1
-    let serial = bus.serial
-    std.sys.Net.send(bus.fd, call.encode(serial).view_of()) catch { e => fail Error.Io(e) }
+    std.sys.Net.send(bus.fd, call.encode(bus.serial).view_of()) catch { e => fail Error.Io(e) }
     loop {
-        let message = next(mut bus, deadline)?
-        if message.reply_to != serial { continue }
-        if message.kind == RETURN { return message.body }
-        if message.kind == ERROR {
-            let detail = if message.body.get_view(0) is .Some(v) { v.as_str() ?? "" } else { "" }
-            fail Error.Remote { name: message.error_name, message: detail }
+        let size = frame_length(bus.received.view_of()) catch { _ => fail Error.Protocol }
+        if size is .Some(length) && bus.received.len() >= length {
+            let reply = reply_in(bus.received.view_of()[0..length], bus.serial)
+            bus.received.consume(length)
+            match reply {
+                .Unrelated => {},
+                .Values(values) => return values,
+                .Failed(error) => fail error,
+            }
+        } else {
+            fill(mut bus, deadline)?
         }
     }
 }

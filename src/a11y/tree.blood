@@ -115,13 +115,6 @@ fn is_interactive_role(role: str) -> bool {
     }
 }
 
-pub fn is_preferred_action(name: str) -> bool {
-    match std.text.lower(name) {
-        "click" | "press" | "activate" | "jump" | "toggle" | "open" | "select" | "expand or contract" => true,
-        _ => false,
-    }
-}
-
 fn holds_text(role: str) -> bool {
     match role {
         "entry" | "password text" | "text" | "terminal" | "editbar" | "paragraph" => true,
@@ -138,7 +131,7 @@ fn holds_value(role: str) -> bool {
 
 fn top_levels(app: Node, pid: u64) -> Vec<TopLevel> needs { Desktop } {
     let found: Vec<TopLevel> = []
-    for index in 0..app.child_count() {
+    for index in 0..std.num.min(app.child_count(), CHILD_LIMIT) {
         let .Some(node) = app.child(index) else { continue }
         let .Some(bounds) = node.extents() else { continue }
         if bounds.w <= 1 || bounds.h <= 1 { continue }
@@ -175,7 +168,7 @@ fn describe(node: Node, path: Vec<u64>, window: Window, pid: u64, root: Rect, st
     let actions: Vec<str> = []
     for action in node.actions() { if action != "" { actions.push(action.clone()) } }
     let preferred = false
-    for action in actions { if is_preferred_action(action) { preferred = true } }
+    for action in actions { if preferred_actions().contains(std.text.lower(action)) { preferred = true } }
     let interactive = preferred || is_interactive_role(role) || states.has(FOCUSABLE)
     if !interactive && name == "" { return .None }
     let text: Option<str> = if holds_text(role) || states.has(EDITABLE) { node.text() } else { .None }
@@ -288,7 +281,7 @@ fn find_top_level(window: Window, windows: Vec<Window>, apps: Vec<App>) -> Optio
 fn running_apps() -> Vec<App> needs { Desktop } {
     let desktop = root()
     let apps: Vec<App> = []
-    for i in 0..desktop.child_count() { if desktop.child(i) is .Some(node) { apps.push(App { pid: node.pid(), node: node }) } }
+    for i in 0..std.num.min(desktop.child_count(), CHILD_LIMIT) { if desktop.child(i) is .Some(node) { apps.push(App { pid: node.pid(), node: node }) } }
     apps
 }
 
