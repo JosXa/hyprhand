@@ -188,6 +188,9 @@ pub fn Stage.step(mut s: Stage, now: i64) -> Vec<Answer> {
     s.cursors.retain({ c => !c.is_gone(now) })
     answers
 }
+
+pub fn Stage.changes_between(s: Stage, before: i64, now: i64) -> bool { if s.next_change(before) is .Some(change) { change <= now } else { false } }
+
 pub fn Stage.next_change(s: Stage, now: i64) -> Option<i64> {
     let soonest: Option<i64> = .None
     for c in s.cursors {

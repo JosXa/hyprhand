@@ -1,7 +1,7 @@
 namespace hyprhand.cursors
 
 @derive(Eq, Hash, Copy, Show)
-struct Sent { buffer: Option<u64>, ink: bool }
+struct Sent { buffer: Option<u64>, ink: bool, place: bool }
 
 @derive(Eq, Hash, Copy, Show)
 struct Scene {
@@ -9,6 +9,7 @@ struct Scene {
     holds: [Hold; 2]
     visible: bool
     cursor: bool
+    place: bool
     sent: Option<Sent>
     glass: Sent
     leaving: [bool; 2]
@@ -16,12 +17,12 @@ struct Scene {
 }
 
 @derive(Eq, Hash, Copy, Show)
-enum Deed { Appear, Vanish, Hide(u64), Close(u64), Tick, LateTick, Repaint, Release(u64), Resize }
+enum Deed { Appear, Vanish, Move, Hide(u64), Close(u64), Tick, LateTick, Repaint, Release(u64), Resize }
 
 @derive(Copy)
-struct Theatre { skips_release: bool, forgets_ink: bool, ignores_frames: bool, confirms_late: bool, gives_up: bool, loses_frames: bool }
+struct Theatre { skips_release: bool, forgets_ink: bool, ignores_frames: bool, confirms_late: bool, gives_up: bool, loses_frames: bool, moves_silently: bool }
 
-fn sound() -> Theatre { Theatre { skips_release: false, forgets_ink: false, ignores_frames: false, confirms_late: false, gives_up: false, loses_frames: false } }
+fn sound() -> Theatre { Theatre { skips_release: false, forgets_ink: false, ignores_frames: false, confirms_late: false, gives_up: false, loses_frames: false, moves_silently: false } }
 
 fn Scene.compositor_holds(s: Scene, k: u64) -> bool {
     let sent = if s.sent is .Some(next) { next.buffer == .Some(k) } else { false }
@@ -41,7 +42,7 @@ fn Theatre.tick(m: Theatre, mut s: Scene, now: i64) {
     if s.swap.begin(visible, ink) is .Some(k) {
         if s.compositor_holds(k) { s.overwritten = true }
         if s.sent is .Some(old) { s.let_go(old.buffer) }
-        s.sent = .Some(Sent { buffer: .Some(k), ink: ink })
+        s.sent = .Some(Sent { buffer: .Some(k), ink: ink, place: s.place })
     }
     if m.gives_up { s.swap.stale = false }
     let settled = if m.ignores_frames { !s.swap.stale } else { s.swap.is_settled() }
@@ -54,13 +55,13 @@ fn Theatre.tick(m: Theatre, mut s: Scene, now: i64) {
 impl verify.Model<Scene, Deed> for Theatre {
     fn init(m: Self, mut out: Vec<Scene>) {
         out.push(Scene {
-            swap: swap(), holds: [.Open, .Open], visible: true, cursor: false, sent: .None,
-            glass: Sent { buffer: .None, ink: false }, leaving: [false, false], overwritten: false,
+            swap: swap(), holds: [.Open, .Open], visible: true, cursor: false, place: false, sent: .None,
+            glass: Sent { buffer: .None, ink: false, place: false }, leaving: [false, false], overwritten: false,
         })
     }
 
     fn actions(m: Self, s: Scene, mut out: Vec<Deed>) {
-        for deed in [Deed.Appear, .Vanish, .Tick, .LateTick, .Repaint, .Resize] { out.push(deed) }
+        for deed in [Deed.Appear, .Vanish, .Move, .Tick, .LateTick, .Repaint, .Resize] { out.push(deed) }
         for i in 0..2 {
             out.push(.Hide(i))
             out.push(.Close(i))
@@ -79,7 +80,11 @@ impl verify.Model<Scene, Deed> for Theatre {
                 n.cursor = false
                 n.swap.request()
             }
-            .Hide(i) => n.holds[i] = .Asked { since: 0 },
+            .Move => {
+                n.place = !s.place
+                if !m.moves_silently { n.swap.request() }
+            }
+            .Hide(i) => if !n.holds[i].ask(0) { return .None },
             .Close(i) => n.holds[i] = .Open,
             .Tick => m.tick(mut n, 0),
             .LateTick => m.tick(mut n, HIDE_PATIENCE),
@@ -100,7 +105,7 @@ impl verify.Model<Scene, Deed> for Theatre {
                 if m.forgets_ink { n.swap.inked = false }
                 n.leaving = [false, false]
                 n.glass.buffer = .None
-                if n.sent is .Some(next) { n.sent = .Some(Sent { buffer: .None, ink: next.ink }) }
+                if n.sent is .Some(next) { n.sent = .Some(Sent { buffer: .None, ink: next.ink, place: next.place }) }
             }
         }
         .Some(n)
@@ -132,8 +137,9 @@ impl verify.Temporal<Scene, Deed, Seen, Duty> for Theatre {
     }
     fn law_bit(m: Self, law: Duty) -> u8 { match law { .Tick => 0, .Repaint => 1, .Release0 => 2, .Release1 => 3 } }
     fn holds(m: Self, p: Seen, s: Scene) -> bool {
-        let latest = if s.sent is .Some(next) { next.ink } else { s.glass.ink }
-        let current = latest == (s.visible && s.cursor)
+        let latest = if s.sent is .Some(next) { next } else { s.glass }
+        let wanted = s.visible && s.cursor
+        let current = latest.ink == wanted && (!wanted || latest.place == s.place)
         match p {
             .Asking => s.holds[0] is .Asked { .. },
             .Answered => !(s.holds[0] is .Asked { .. }),
@@ -168,5 +174,11 @@ test "each safeguard of the overlay is needed" {
         verify.breaks("forget the picture on resize", proof(Theatre { forgets_ink: true, ..sound() }), op: .Some("hide"), kind: .Some(.Custom("cursor_after_hidden"))),
         verify.breaks("confirm before the frame", proof(Theatre { ignores_frames: true, ..sound() }), op: .Some("hide"), kind: .Some(.Custom("cursor_after_hidden"))),
         verify.breaks("confirm after patience runs out", proof(Theatre { confirms_late: true, ..sound() }), op: .Some("hide"), kind: .Some(.Custom("cursor_after_hidden"))),
+        verify.breaks("drop a picture that cannot be drawn yet", proof(Theatre { gives_up: true, ..sound() }), op: .Some("hide"), kind: .Some(.Custom("cursor_after_hidden"))),
     ])
+}
+
+test "each step that keeps the picture current is needed" {
+    progress(Theatre { loses_frames: true, ..sound() }).assert_violated()
+    progress(Theatre { moves_silently: true, ..sound() }).assert_violated()
 }

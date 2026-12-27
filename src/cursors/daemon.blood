@@ -81,7 +81,7 @@ fn Daemon.obey(mut d: Daemon, at: u64, line: str, now: i64) needs { std.sys.Net 
     match message.op {
         "ping" => d.clients[at].reply(Reply { ok: true, at: .None, agents: .Some([c.name.clone() for c in d.stage.cursors]), error: .None }),
         "hide" => {
-            d.clients[at].hold = .Asked { since: now }
+            if !d.clients[at].hold.ask(now) { d.clients[at].reply(refusal("this connection already hides the cursors")) }
         },
         "quit" => {
             d.quitting = true
@@ -147,11 +147,12 @@ fn Daemon.run(mut d: Daemon)
     std.sys.Poll.register_fd(mut d.poller, d.listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable)) catch { e => fail .Io(e) }
     let events: Vec<std.sys.PollEvent> = []
     let busy_at = std.sys.Clock.now().to_i64()
-    let frame_at: Option<i64> = .None
+    let stepped_at = busy_at
     while !d.quitting {
         let now = std.sys.Clock.now().to_i64()
+        if d.stage.changes_between(stepped_at, now) { d.overlay.redraw() }
         d.answer(d.stage.step(now))
-        if frame_at is .Some(due) { if due <= now { d.overlay.redraw() } }
+        stepped_at = now
         let visible = !d.clients_hiding()
         if visible != d.visible {
             d.visible = visible
@@ -160,10 +161,9 @@ fn Daemon.run(mut d: Daemon)
         d.overlay.draw(d.stage, d.visible, now)?
         d.settle(now)
         d.sweep()
-        frame_at = if d.stage.next_change(now) is .Some(change) { .Some(std.num.max(change, now + FRAME)) } else { .None }
         if d.stage.cursors.len() > 0 || d.clients.len() > 0 { busy_at = now }
         if now - busy_at >= IDLE { return }
-        let wake = frame_at ?? busy_at + IDLE
+        let wake = if d.stage.next_change(now) is .Some(change) { std.num.max(change, now + FRAME) } else { busy_at + IDLE }
         for i in 0..d.clients.len() {
             if d.clients[i].hold.deadline() is .Some(deadline) { wake = std.num.min(wake, deadline) }
         }

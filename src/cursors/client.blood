@@ -85,7 +85,9 @@ pub fn draw_curtain(directory: str) -> Option<Curtain>
     .Some(Curtain { fd: move fd, confirmed: confirmed })
 }
 
-pub fn Curtain.open(move curtain: Curtain) needs { std.sys.Net } {
-    let Curtain { fd, confirmed: _ } = move curtain
+pub fn Curtain.open(move curtain: Curtain) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Curtain { fd, confirmed } = move curtain
+    let interrupted = hyprhand.net.wait_readable(fd, std.sys.Clock.now().to_i64() + 1_000_000) catch { _ => true }
     hang_up(move fd)
+    confirmed && !interrupted
 }

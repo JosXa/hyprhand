@@ -69,7 +69,7 @@ test "acting presses the named button and refuses an element that changed" {
         assert act(Target { pid: 77, path: [0, 0], role: "button", name: "Save" }, .None)? == "Press"
         assert (act(Target { pid: 77, path: [0, 0], role: "button", name: "Delete" }, .None) catch { e => e.message() }) == "Element is stale; run observe again"
         assert (act(Target { pid: 77, path: [0, 0], role: "button", name: "Save" }, .Some("open")) catch { e => e.message() }) == "No matching accessibility action (available: [describe, Press])"
-        assert (try focus(Target { pid: 77, path: [0, 3], role: "entry", name: "Body" })) is .Err(.Unclear(_))
+        assert (try focus(Target { pid: 77, path: [0, 3], role: "entry", name: "Body" })) is .Err(.Unsupported(_))
     }
 }
 
@@ -141,4 +141,11 @@ test "absurd answers from an application are ignored or bounded" {
         assert root().extents() is .None
         assert root().actions().len() == 64
     }
+}
+
+test "only a silent application leaves the outcome open" {
+    assert failure(.Remote { name: "org.freedesktop.DBus.Error.UnknownMethod", message: "no" }) is .Refused(_)
+    assert failure(.Remote { name: "org.freedesktop.DBus.Error.NoReply", message: "gone" }) is .Unclear(_)
+    assert failure(.TimedOut) is .Unclear(_)
+    assert failure(.Closed) is .Unclear(_)
 }

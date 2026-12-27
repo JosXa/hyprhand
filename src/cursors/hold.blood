@@ -9,6 +9,12 @@ pub enum Hold {
     Held { confirmed: bool }
 }
 
+pub fn Hold.ask(mut h: Hold, now: i64) -> bool {
+    if h.wants_hidden() { return false }
+    h = .Asked { since: now }
+    true
+}
+
 pub fn Hold.wants_hidden(h: Hold) -> bool { !(h is .Open) }
 
 pub fn Hold.deadline(h: Hold) -> Option<i64> { if h is .Asked { since } { .Some(since + HIDE_PATIENCE) } else { .None } }

@@ -260,7 +260,6 @@ fn Overlay.share(mut o: Overlay, mut sheet: Sheet, output: Output)
         sheet.buffers[k] = buffer
     }
     o.connection.send(hyprhand.wayland.request(pool, 1))?
-    o.connection.send(hyprhand.wayland.request(output.viewport, 2).uint(output.width).uint(output.height))?
 }
 
 pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
@@ -276,7 +275,7 @@ pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
         let whole = Area { x0: 0, y0: 0, x1: o.sheets[at].width.to_i64(), y1: o.sheets[at].height.to_i64() }
         let current = if visible { merge([a.overlap(whole) for a in o.painter.areas(stage, view, now)]) } else { [] }
         let .Some(k) = o.outputs[i].swap.begin(visible, current.len() > 0) else { continue }
-        for area in merge(joined(o.sheets[at].drawn[k], current)) {
+        for area in united(o.sheets[at].drawn[k], current) {
             if visible {
                 let tile = o.painter.paint(stage, view, area, now) catch { _ => continue }
                 blit(o.sheets[at], k, area, tile.pixels)
@@ -284,8 +283,9 @@ pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
                 blit(o.sheets[at], k, area, Vec.filled<u8>(((area.x1 - area.x0) * (area.y1 - area.y0) * 4).to_u64(), 0))
             }
         }
+        o.connection.send(hyprhand.wayland.request(output.viewport, 2).uint(output.width).uint(output.height))?
         o.connection.send(hyprhand.wayland.request(output.surface, 1).uint(o.sheets[at].buffers[k]).int(0).int(0))?
-        for area in merge(joined(o.sheets[at].shown, current)) {
+        for area in united(o.sheets[at].shown, current) {
             o.connection.send(hyprhand.wayland.request(output.surface, 9).int(area.x0.to_i32()).int(area.y0.to_i32())
                 .int((area.x1 - area.x0).to_i32()).int((area.y1 - area.y0).to_i32()))?
         }
@@ -298,10 +298,10 @@ pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
     }
 }
 
-fn joined(a: Vec<Area>, b: Vec<Area>) -> Vec<Area> {
+fn united(a: Vec<Area>, b: Vec<Area>) -> Vec<Area> {
     let all = a.clone()
     for area in b { all.push(area) }
-    all
+    merge(all)
 }
 
 fn blit(sheet: Sheet, k: u64, area: Area, tile: Vec<u8>) needs { hyprhand.wayland.Kernel } {

@@ -43,8 +43,13 @@ fn Node.ask(n: Node, interface: str, member: str, move args: Vec<hyprhand.dbus.V
     if reply.len() == 0 { .None } else { .Some(reply[0].clone()) }
 }
 
+pub fn failure(e: hyprhand.dbus.Error) -> ActionError {
+    if e is .Remote { name, message: _ } { if name != "org.freedesktop.DBus.Error.NoReply" { return .Refused(e.message()) } }
+    .Unclear(e.message())
+}
+
 fn Node.command(n: Node, interface: str, member: str, move args: Vec<hyprhand.dbus.Value>) -> bool needs { Desktop } fails { ActionError } {
-    let reply = Desktop.call(n.peer, n.path, "org.a11y.atspi.$interface", member, args) catch { e => fail ActionError.Unclear(e.message()) }
+    let reply = Desktop.call(n.peer, n.path, "org.a11y.atspi.$interface", member, args) catch { e => fail failure(e) }
     reply.len() > 0 && (reply[0].as_bool() ?? false)
 }
 
