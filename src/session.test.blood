@@ -1,0 +1,19 @@
+namespace hyprhand.session
+
+fn instance(signature: str, pid: u64, started: i64) -> Instance { Instance { signature: signature.clone(), pid: pid, started: started, display: "wayland-1" } }
+
+fn process(pid: u64, parent: u64) -> hyprhand.process.Process { hyprhand.process.Process { pid: pid, parent: parent, name: "p" } }
+
+fn chosen(instances: Vec<Instance>) -> str {
+    let known: Vec<hyprhand.process.Process> = [process(300, 250), process(250, 100), process(100, 1), process(400, 1)]
+    if host_instance(instances, known) is .Some(i) { i.signature.clone() } else { "none" }
+}
+
+test "the newest Hyprland that does not run inside another is the user's desktop" {
+    let host = instance("host", 100, 1)
+    let nested = instance("nested", 300, 3)
+    let relogin = instance("relogin", 400, 2)
+    assert chosen([host.clone(), nested.clone()]) == "host"
+    assert chosen([host, nested, relogin]) == "relogin"
+    assert chosen([]) == "none"
+}

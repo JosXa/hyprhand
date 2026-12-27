@@ -5,6 +5,7 @@ pub service Desktop {
 }
 
 const PATIENCE: i64 = 2_000_000_000
+const APPS_WAKE_UP: i64 = 600_000_000
 const ACTION_LIMIT: i64 = 64
 const DBUS: str = "org.freedesktop.DBus"
 const PROPERTIES: str = "org.freedesktop.DBus.Properties"
@@ -13,18 +14,39 @@ fn hang_up(move line: std.sync.Mutex<hyprhand.dbus.Bus>) needs { std.sys.Net } {
     hyprhand.dbus.Bus.close(std.sync.Mutex.into_inner(move line))
 }
 
-fn dial(address: str, uid: u32) -> std.sync.Mutex<hyprhand.dbus.Bus>
-    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { hyprhand.dbus.Error }
-{
-    std.sync.Mutex.new(move hyprhand.dbus.connect(address, uid, PATIENCE)?)
+fn bus_call(member: str, interface: str, move args: Vec<hyprhand.dbus.Value>) -> hyprhand.dbus.Call {
+    hyprhand.dbus.Call { destination: "org.a11y.Bus", path: "/org/a11y/bus", interface: interface.clone(), member: member.clone(), args: move args }
 }
 
-pub layer Desktop.Live(move address: str, uid: u32): Desktop
+fn find_accessibility_bus(mut session: hyprhand.dbus.Bus) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.dbus.Error }
+{
+    let enabled = session.call(bus_call("Get", PROPERTIES, [.Str("org.a11y.Status"), .Str("IsEnabled")]), PATIENCE)?
+    if enabled.len() == 0 || enabled[0].as_bool() != .Some(true) {
+        let _ = session.call(bus_call("Set", PROPERTIES, [.Str("org.a11y.Status"), .Str("IsEnabled"), .Variant { inner: [.Bool(true)] }]), PATIENCE)?
+        std.sys.Clock.sleep(std.time.Duration { ns: APPS_WAKE_UP })
+    }
+    let reply = session.call(bus_call("GetAddress", "org.a11y.Bus", []), PATIENCE)?
+    if reply.len() == 0 { fail .Protocol }
+    reply[0].as_str() ?? ""
+}
+
+fn dial(session_bus: str, uid: u32) -> std.sync.Mutex<hyprhand.dbus.Bus>
     needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { hyprhand.dbus.Error }
 {
-    let line: std.sync.Mutex<hyprhand.dbus.Bus> = dial(address, uid)?
+    let session = hyprhand.dbus.connect(session_bus, uid, PATIENCE)?
+    let found = try find_accessibility_bus(mut session)
+    hyprhand.dbus.Bus.close(move session)
+    std.sync.Mutex.new(move hyprhand.dbus.connect(found?, uid, PATIENCE)?)
+}
+
+pub layer Desktop.Live(move session_bus: str, uid: u32): Desktop
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.dbus.Error }
+{
+    let line: std.sync.Mutex<hyprhand.dbus.Bus> = dial(session_bus, uid)?
     defer hang_up(move line)
 
     fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {

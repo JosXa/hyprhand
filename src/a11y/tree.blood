@@ -240,62 +240,58 @@ fn walk(window: Window, top: TopLevel, deadline: i64, mut tree: Tree) needs { De
     }
 }
 
-fn parent_pid(pid: u64) -> u64 needs { std.sys.Fs } {
-    let stat = std.sys.Fs.read_text("/proc/$pid/stat") catch { _ => return 0 }
-    let after = std.text.split(stat, ")")
-    let fields = std.text.split_whitespace(after[after.len() - 1])
-    if fields.len() < 2 { return 0 }
-    (std.text.parse_i64(fields[1]) ?? 0).to_u64()
+struct App { pid: u64, node: Node, windows: Option<Vec<TopLevel>> }
+
+fn App.top_levels(mut app: App) -> Vec<TopLevel> needs { Desktop } {
+    if app.windows is .Some(known) { return known.clone() }
+    let found = top_levels(app.node, app.pid)
+    app.windows = .Some(found.clone())
+    found
 }
 
-fn descends_from(start: u64, ancestor: u64) -> bool needs { std.sys.Fs } {
-    let pid = start
-    while pid > 1 {
-        if pid == ancestor { return true }
-        pid = parent_pid(pid)
-    }
-    false
+@derive(Copy, Eq)
+enum Kinship { Own, Child, Proxy }
+
+fn kinship(window: Window, windows: Vec<Window>, app: u64, known: Vec<hyprhand.process.Process>) -> Option<Kinship> {
+    if app == window.pid { return .Some(.Own) }
+    for other in windows { if other.pid == app { return .None } }
+    if hyprhand.process.descends_from(app, window.pid, known) { return .Some(.Child) }
+    if hyprhand.process.is_named(app, "xdg-dbus-proxy", known) { .Some(.Proxy) } else { .None }
 }
 
-fn is_flatpak_proxy(pid: u64) -> bool needs { std.sys.Fs } {
-    (std.sys.Fs.read_text("/proc/$pid/comm") catch { _ => return false }).trim() == "xdg-dbus-proxy"
-}
-
-struct App { pid: u64, node: Node }
-
-fn find_top_level(window: Window, windows: Vec<Window>, apps: Vec<App>) -> Option<TopLevel> needs { Desktop, std.sys.Fs } {
-    let own: Vec<TopLevel> = []
-    for app in apps { if app.pid == window.pid { for top in top_levels(app.node, app.pid) { own.push(top.clone()) } } }
-    if match_top_level(window, own) is .Some(i) { return .Some(own[i].clone()) }
-    let children: Vec<TopLevel> = []
-    let proxied: Vec<TopLevel> = []
+fn only_titled(window: Window, candidates: Vec<TopLevel>) -> Option<u64> {
     let title = std.text.lower(window.title.trim())
-    for app in apps {
-        let listed = false
-        for other in windows { if other.pid == app.pid { listed = true } }
-        if listed { continue }
-        if descends_from(app.pid, window.pid) { for top in top_levels(app.node, app.pid) { children.push(top.clone()) } }
-        if title != "" && is_flatpak_proxy(app.pid) {
-            for top in top_levels(app.node, app.pid) { if top.title == title { proxied.push(top.clone()) } }
+    let same = [i for i in 0..candidates.len() if title != "" && candidates[i].title == title]
+    if same.len() == 1 { .Some(same[0]) } else { .None }
+}
+
+fn find_top_level(window: Window, windows: Vec<Window>, mut apps: Vec<App>, known: Vec<hyprhand.process.Process>) -> Option<TopLevel> needs { Desktop } {
+    for kin in [Kinship.Own, .Child, .Proxy] {
+        let candidates: Vec<TopLevel> = []
+        for i in 0..apps.len() {
+            if kinship(window, windows, apps[i].pid, known) != .Some(kin) { continue }
+            for top in apps[i].top_levels() { candidates.push(top.clone()) }
         }
+        let found = if kin == .Proxy { only_titled(window, candidates) } else { match_top_level(window, candidates) }
+        if found is .Some(i) { return .Some(candidates[i].clone()) }
     }
-    if match_top_level(window, children) is .Some(i) { return .Some(children[i].clone()) }
-    if proxied.len() == 1 { .Some(proxied[0].clone()) } else { .None }
+    .None
 }
 
 fn running_apps() -> Vec<App> needs { Desktop } {
     let desktop = root()
     let apps: Vec<App> = []
-    for i in 0..std.num.min(desktop.child_count(), CHILD_LIMIT) { if desktop.child(i) is .Some(node) { apps.push(App { pid: node.pid(), node: node }) } }
+    for i in 0..std.num.min(desktop.child_count(), CHILD_LIMIT) { if desktop.child(i) is .Some(node) { apps.push(App { pid: node.pid(), node: node, windows: .None }) } }
     apps
 }
 
 pub fn dump(windows: Vec<Window>) -> Tree needs { Desktop, std.sys.Fs, std.sys.Clock } {
     let deadline = std.sys.Clock.now().to_i64() + TIME_BUDGET
     let apps = running_apps()
+    let known = hyprhand.process.read_ancestry([app.pid for app in apps])
     let tree = Tree { elements: [], accessible_windows: [], truncated: false }
     for window in windows {
-        let .Some(top) = find_top_level(window, windows, apps) else { continue }
+        let .Some(top) = find_top_level(window, windows, mut apps, known) else { continue }
         tree.accessible_windows.push(window.id.clone())
         walk(window, top, deadline, mut tree)
     }

@@ -149,3 +149,20 @@ test "only a silent application leaves the outcome open" {
     assert failure(.TimedOut) is .Unclear(_)
     assert failure(.Closed) is .Unclear(_)
 }
+
+fn process(pid: u64, parent: u64, name: str) -> hyprhand.process.Process { hyprhand.process.Process { pid: pid, parent: parent, name: name.clone() } }
+
+test "an application belongs to its own window, a child process's parent or a Flatpak proxy" {
+    let window = notes_window("Notes")
+    let mail = Window { id: "w5678", pid: 90, ..notes_window("Mail") }
+    let known: Vec<hyprhand.process.Process> = [process(80, 77, "helper"), process(90, 77, "mail"), process(95, 1, "xdg-dbus-proxy"), process(96, 1, "other")]
+    let listed: Vec<Window> = [window.clone(), mail.clone()]
+    assert kinship(window, listed, 77, known) == .Some(.Own)
+    assert kinship(window, listed, 80, known) == .Some(.Child)
+    assert kinship(window, listed, 90, known) is .None
+    assert kinship(window, listed, 95, known) == .Some(.Proxy)
+    assert kinship(window, listed, 96, known) is .None
+    assert only_titled(window, [top("mail", 400, true), top("notes", 9, false)]) == .Some(1)
+    assert only_titled(window, [top("mail", 400, true)]) is .None
+    assert only_titled(window, [top("notes", 400, true), top("notes", 400, false)]) is .None
+}

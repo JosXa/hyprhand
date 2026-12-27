@@ -34,19 +34,8 @@ fn current_uid() -> u32 needs { std.sys.Fs } {
     0
 }
 
-fn parent_pid(pid: u64) -> u64 needs { std.sys.Fs } {
-    let fields = std.text.split(read("/proc/$pid/stat"), ") ")
-    if fields.len() < 2 { return 0 }
-    let words = std.text.split_whitespace(fields[fields.len() - 1])
-    if words.len() < 2 { 0 } else { (std.text.parse_i64(words[1]) ?? 0).to_u64() }
-}
-
-pub fn runs_inside_another(pid: u64, instances: Vec<Instance>) -> bool needs { std.sys.Fs } {
-    let ancestor = parent_pid(pid)
-    while ancestor > 1 {
-        for i in instances { if i.pid == ancestor { return true } }
-        ancestor = parent_pid(ancestor)
-    }
+fn runs_inside_another(pid: u64, instances: Vec<Instance>, known: Vec<hyprhand.process.Process>) -> bool {
+    for i in instances { if i.pid != pid && hyprhand.process.descends_from(pid, i.pid, known) { return true } }
     false
 }
 
@@ -65,10 +54,10 @@ pub fn list_instances(runtime: str) -> Vec<Instance> needs { std.sys.Fs } {
     found
 }
 
-pub fn host_instance(instances: Vec<Instance>) -> Option<Instance> needs { std.sys.Fs } {
+pub fn host_instance(instances: Vec<Instance>, known: Vec<hyprhand.process.Process>) -> Option<Instance> {
     let newest: Option<Instance> = .None
     for i in instances {
-        if runs_inside_another(i.pid, instances) { continue }
+        if runs_inside_another(i.pid, instances, known) { continue }
         let later = if newest is .Some(n) { i.started > n.started } else { true }
         if later { newest = .Some(i.clone()) }
     }
@@ -79,7 +68,8 @@ pub fn open_session() -> Session needs { std.sys.Env, std.sys.Fs } fails { hyprh
     let uid = current_uid()
     let runtime = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/run/user/$uid"
     let instances = list_instances(runtime)
-    let host = host_instance(instances)
+    let known = hyprhand.process.read_ancestry([i.pid for i in instances])
+    let host = host_instance(instances, known)
     let signature = std.sys.Env.var_non_empty("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
     if signature == "" || !exists("$runtime/hypr/$signature/.socket.sock") {
         let .Some(h) = host else { fail hyprhand.problem("No running Hyprland session was found in $runtime/hypr") }
@@ -89,7 +79,7 @@ pub fn open_session() -> Session needs { std.sys.Env, std.sys.Fs } fails { hyprh
     let display = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? ""
     for i in instances {
         if i.signature != signature { continue }
-        nested = runs_inside_another(i.pid, instances)
+        nested = runs_inside_another(i.pid, instances, known)
         display = i.display.clone()
     }
     let bus = std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=$runtime/bus"

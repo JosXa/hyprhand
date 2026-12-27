@@ -1,0 +1,27 @@
+namespace hyprhand.process
+
+test "a process line is read even when the program's name contains brackets" {
+    let .Some(p) = parse_stat("42 (evil) S 1 (x) R 7 42 42") else { assert false; return }
+    assert p.pid == 42
+    assert p.parent == 7
+    assert p.name == "evil) S 1 (x"
+    assert parse_stat("") is .None
+    assert parse_stat("42 (short)") is .None
+}
+
+test "ancestry ends at the first unknown process and survives a loop" {
+    provide { std.sys.MemFs } {
+        for (pid, parent) in [(300u64, 250u64), (250, 100), (100, 1), (400, 400), (7, 8), (8, 7)] {
+            std.sys.Fs.make_dir_all("/proc/$pid")?
+            std.sys.Fs.write_atomic("/proc/$pid/stat", "$pid (p$pid) S $parent 0 0")?
+        }
+        let known = read_ancestry([300, 400, 7])
+        assert descends_from(300, 100, known)
+        assert descends_from(300, 300, known)
+        assert !descends_from(100, 300, known)
+        assert !descends_from(400, 100, known)
+        assert !descends_from(7, 100, known)
+        assert is_named(250, "p250", known)
+        assert !is_named(9, "p9", known)
+    }
+}

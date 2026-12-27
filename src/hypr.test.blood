@@ -23,3 +23,26 @@ test "windows on an open scratchpad or a named workspace are visible" {
         assert list_windows(true)?.len() == 4
     }
 }
+
+fn window(id: str, app: str, title: str, visible: bool) -> Window {
+    Window {
+        id: id.clone(), address: "0x$id", app: app.clone(), title: title.clone(), pid: 1, bounds: hyprhand.Box { x: 0, y: 0, w: 9, h: 9 },
+        workspace: "1", workspace_id: .Some(1), floating: false, pinned: false, visible: visible, focused: false, xwayland: false, focus_rank: 0,
+    }
+}
+
+fn found(needle: str) -> str fails { hyprhand.Problem } {
+    let windows: Vec<Window> = [window("w0001", "kitty", "Mail draft", true), window("w0002", "thunderbird", "Mail", false), window("w0003", "Thunderbird", "Write: Hi (2)", true)]
+    if find_window(needle, windows)? is .Some(w) { w.id } else { "none" }
+}
+
+test "a window is found by id, address, app and only then by pattern, visible ones first" {
+    assert found("w0002")? == "w0002"
+    assert found("0xw0002")? == "w0002"
+    assert found("address:0xw0001")? == "w0001"
+    assert found("thunderbird")? == "w0003"
+    assert found("mail")? == "w0001"
+    assert found("^mail$")? == "w0002"
+    assert found("nothing")? == "none"
+    assert (try found("(")) is .Err(_)
+}

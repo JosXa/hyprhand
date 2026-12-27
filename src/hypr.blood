@@ -124,16 +124,15 @@ fn pair(v: std.json.Value, name: str) -> (i64, i64) {
     if items.len() == 2 { (items[0].as_i64() ?? 0, items[1].as_i64() ?? 0) } else { (0, 0) }
 }
 
-pub fn list_windows(all: bool) -> Vec<Window> needs { Compositor } fails { hyprhand.Problem } {
+fn read_windows(monitors: std.json.Value, clients: std.json.Value, focused: str, all: bool) -> Vec<Window> {
     let shown: Vec<str> = []
-    for m in items_of(query("monitors")?) {
+    for m in items_of(monitors) {
         for space in [text_of(field(m, "activeWorkspace"), "name"), text_of(field(m, "specialWorkspace"), "name")] {
             if space != "" { shown.push(space.clone()) }
         }
     }
-    let focused = focused_address()? ?? ""
     let windows: Vec<Window> = []
-    for c in items_of(query("clients")?) {
+    for c in items_of(clients) {
         let (x, y) = pair(c, "at")
         let (w, h) = pair(c, "size")
         if !flag_of(c, "mapped") || flag_of(c, "hidden") || w <= 1 || h <= 1 { continue }
@@ -153,6 +152,10 @@ pub fn list_windows(all: bool) -> Vec<Window> needs { Compositor } fails { hyprh
     }
     std.sort.sort_by_key(mut windows, { w => w.focus_rank })
     windows
+}
+
+pub fn list_windows(all: bool) -> Vec<Window> needs { Compositor } fails { hyprhand.Problem } {
+    read_windows(query("monitors")?, query("clients")?, focused_address()? ?? "", all)
 }
 
 pub fn Window.workspace_selector(w: Window) -> str {
