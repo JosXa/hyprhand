@@ -1,0 +1,11 @@
+namespace hyprhand.net
+
+pub fn wait_readable(fd: std.os.Fd, deadline: i64) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let left = deadline - std.sys.Clock.now().to_i64()
+    if left <= 0 { return false }
+    let poller = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poller) catch { _ => {} } }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut events, .Some(left.to_u64()))? > 0
+}

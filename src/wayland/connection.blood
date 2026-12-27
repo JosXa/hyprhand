@@ -1,0 +1,116 @@
+namespace hyprhand.wayland
+
+pub enum Error {
+    Garbled
+    Closed
+    TimedOut
+    Rejected { object: u32, code: u32, message: str }
+    Io(std.sys.IoError)
+    System(std.os.Errno)
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Garbled => "the compositor sent a malformed message",
+        .Closed => "the compositor closed the connection",
+        .TimedOut => "the compositor did not answer in time",
+        .Rejected { object, code, message } => "the compositor rejected object $object (code $code): $message",
+        .Io(error) => "$error",
+        .System(error) => "$error",
+    }
+}
+
+pub const DISPLAY: u32 = 1
+
+pub struct Connection {
+    fd: std.os.Fd
+    received: std.bytes.Bytes
+    next_id: u32
+    free_ids: Vec<u32>
+}
+
+pub fn connect(path: str) -> Connection needs { std.sys.Unix } fails { Error } {
+    let fd = std.sys.Unix.connect(path) catch { e => fail Error.Io(e) }
+    Connection { fd: move fd, received: std.bytes.Bytes.new(), next_id: 2, free_ids: [] }
+}
+
+pub fn Connection.close(move c: Connection) needs { std.sys.Net } {
+    let Connection { fd, received: _, next_id: _, free_ids: _ } = move c
+    std.sys.Net.close(move fd) catch { _ => {} }
+}
+
+pub fn Connection.new_id(mut c: Connection) -> u32 {
+    if (try c.free_ids.pop()) is .Ok(id) { return id }
+    c.next_id += 1
+    c.next_id - 1
+}
+
+pub fn Connection.send(c: Connection, r: Request) needs { std.sys.Net } fails { Error } {
+    std.sys.Net.send(c.fd, r.encode()) catch { e => fail Error.Io(e) }
+}
+
+pub fn Connection.send_pixels(c: Connection, r: Request, pixels: Pixels) needs { Kernel, std.Unsafe } fails { Error } {
+    send_with_fd(c.fd.borrow().raw_fd(), r.encode(), pixels.fd) catch { e => fail Error.System(e) }
+}
+
+pub fn Connection.receive(mut c: Connection) needs { std.sys.Net } fails { Error } {
+    let got = std.sys.Net.recv_upto(c.fd, mut c.received, 65536) catch { e => fail Error.Io(e) }
+    if got == 0 { fail .Closed }
+}
+
+pub fn Connection.pending(mut c: Connection) -> Option<Event> fails { Error } {
+    loop {
+        let .Some(length) = event_length(c.received.view_of()) catch { _ => fail Error.Garbled } else { return .None }
+        let event = decode_event(c.received.view_of()[0..length])
+        c.received.consume(length)
+        if event.object != DISPLAY { return .Some(event) }
+        let args = arguments()
+        if event.opcode == 1 {
+            c.free_ids.push(event.uint(mut args) catch { _ => fail Error.Garbled })
+        } else {
+            let object = event.uint(mut args) catch { _ => fail Error.Garbled }
+            let code = event.uint(mut args) catch { _ => fail Error.Garbled }
+            let message = event.string(mut args) catch { _ => fail Error.Garbled }
+            fail Error.Rejected { object: object, code: code, message: message }
+        }
+    }
+}
+
+pub fn Connection.round_trip(mut c: Connection, timeout_ns: i64) -> Vec<Event>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Error }
+{
+    let deadline = std.sys.Clock.now().to_i64() + timeout_ns
+    let marker = c.new_id()
+    c.send(request(DISPLAY, 0).uint(marker))?
+    let events: Vec<Event> = []
+    loop {
+        while c.pending()? is .Some(event) {
+            if event.object == marker { return events }
+            events.push(event)
+        }
+        let ready = hyprhand.net.wait_readable(c.fd, deadline) catch { e => fail Error.Io(e) }
+        if !ready { fail .TimedOut }
+        c.receive()?
+    }
+}
+
+pub struct Global { name: u32, interface: str, version: u32 }
+
+pub fn Connection.globals(mut c: Connection, timeout_ns: i64) -> (u32, Vec<Global>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Error }
+{
+    let registry = c.new_id()
+    c.send(request(DISPLAY, 1).uint(registry))?
+    let globals: Vec<Global> = []
+    for event in c.round_trip(timeout_ns)? {
+        if event.object != registry || event.opcode != 0 { continue }
+        let args = arguments()
+        let name = event.uint(mut args) catch { _ => fail Error.Garbled }
+        let interface = event.string(mut args) catch { _ => fail Error.Garbled }
+        let version = event.uint(mut args) catch { _ => fail Error.Garbled }
+        globals.push(Global { name: name, interface: interface, version: version })
+    }
+    (registry, globals)
+}

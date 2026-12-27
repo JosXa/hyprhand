@@ -1,0 +1,75 @@
+namespace hyprhand.wayland
+
+extern service Kernel {
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
+    fn ftruncate(fd: i32, length: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+    fn mmap(address: u64, length: u64, protection: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
+    fn munmap(address: u64, length: u64) -> i32 = "munmap";
+    fn close(fd: i32) -> i32 = "close";
+    fn sendmsg(fd: i32, message: u64, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
+}
+
+const READ_WRITE: i32 = 3
+const SHARED: i32 = 1
+const PRIVATE_ANONYMOUS: i32 = 0x22
+const CLOSE_ON_EXEC: u32 = 1
+const NO_SIGNAL: i32 = 0x4000
+const PAGE: u64 = 4096
+const MAP_FAILED: u64 = 0xffff_ffff_ffff_ffff
+
+const HEADER_AT: u64 = 0
+const VECTOR_AT: u64 = 64
+const CONTROL_AT: u64 = 96
+const PAYLOAD_AT: u64 = 128
+
+pub linear struct Pixels { fd: i32, address: u64, length: u64 }
+
+pub fn Pixels.create(length: u64) -> Pixels needs { Kernel } fails { std.os.Errno } {
+    let fd = Kernel.memfd_create(c"hyprhand", CLOSE_ON_EXEC)?
+    match try Kernel.ftruncate(fd, length.to_i64()) {
+        .Ok(_) => {},
+        .Err(e) => {
+            let _ = Kernel.close(fd)
+            fail e
+        },
+    }
+    let address = Kernel.mmap(0, length, READ_WRITE, SHARED, fd, 0)
+    if address == MAP_FAILED {
+        let _ = Kernel.close(fd)
+        fail std.os.Errno { code: 12 }
+    }
+    Pixels { fd: fd, address: address, length: length }
+}
+
+pub fn Pixels.release(move p: Pixels) needs { Kernel } {
+    let Pixels { fd, address, length } = move p
+    let _ = Kernel.munmap(address, length)
+    let _ = Kernel.close(fd)
+}
+
+pub fn Pixels.set(p: Pixels, index: u64, color: u32) needs { std.Unsafe } {
+    assert index * 4 + 4 <= p.length
+    std.ffi.MutPtr.from_raw<u32>(p.address + index * 4).write(color)
+}
+
+fn send_with_fd(socket: i32, bytes: [u8], passed: i32) needs { Kernel, std.Unsafe } fails { std.os.Errno } {
+    assert bytes.len() + PAYLOAD_AT <= PAGE
+    let page = Kernel.mmap(0, PAGE, READ_WRITE, PRIVATE_ANONYMOUS, -1, 0)
+    if page == MAP_FAILED { fail std.os.Errno { code: 12 } }
+    defer { let _ = Kernel.munmap(page, PAGE) }
+    for i in 0..bytes.len() { std.ffi.MutPtr.from_raw<u8>(page + PAYLOAD_AT + i).write(bytes[i]) }
+    for (at, value) in [
+        (HEADER_AT + 16, page + VECTOR_AT),
+        (HEADER_AT + 24, 1u64),
+        (HEADER_AT + 32, page + CONTROL_AT),
+        (HEADER_AT + 40, 24u64),
+        (VECTOR_AT, page + PAYLOAD_AT),
+        (VECTOR_AT + 8, bytes.len()),
+        (CONTROL_AT, 20u64),
+    ] { std.ffi.MutPtr.from_raw<u64>(page + at).write(value) }
+    for (at, value) in [(CONTROL_AT + 8, 1i32), (CONTROL_AT + 12, 1i32), (CONTROL_AT + 16, passed)] {
+        std.ffi.MutPtr.from_raw<i32>(page + at).write(value)
+    }
+    let sent = Kernel.sendmsg(socket, page, NO_SIGNAL)?
+    if sent.to_u64() != bytes.len() { fail std.os.Errno { code: 11 } }
+}

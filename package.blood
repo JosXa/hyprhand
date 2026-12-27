@@ -4,6 +4,6 @@ Package {
     src: "src"
     entry: "hyprhand.main"
     ffi: Ffi {
-        symbols: ["getuid"]
+        symbols: ["memfd_create", "ftruncate", "mmap", "munmap", "close", "sendmsg"]
     }
 }

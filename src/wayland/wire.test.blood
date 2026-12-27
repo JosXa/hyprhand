@@ -1,0 +1,24 @@
+namespace hyprhand.wayland
+
+test "a request carries its size, opcode and padded text" {
+    let bytes = request(3, 1).uint(7).string("abcd").int(-1).encode()
+    assert bytes == [3, 0, 0, 0, 1, 0, 28, 0, 7, 0, 0, 0, 5, 0, 0, 0, 97, 98, 99, 100, 0, 0, 0, 0, 255, 255, 255, 255]
+}
+
+test "an event reads back what a request wrote and stops at its end" {
+    let bytes = request(9, 2).string("wl_shm").int(-5).uint(1).encode()
+    assert event_length(bytes)? == .Some(bytes.len())
+    let event = decode_event(bytes)
+    let args = arguments()
+    assert event.object == 9 && event.opcode == 2
+    assert event.string(mut args)? == "wl_shm"
+    assert event.int(mut args)? == -5
+    assert event.uint(mut args)? == 1
+    assert (event.uint(mut args) catch { Garbled { .. } => 404 }) == 404
+}
+
+test "partial events wait and impossible sizes are refused" {
+    let bytes = request(9, 2).uint(1).encode()
+    for length in 0..bytes.len() { assert event_length(bytes[0..length])? == .None }
+    assert (event_length([1, 0, 0, 0, 0, 0, 4, 0]) catch { Garbled { .. } => .Some(404) }) == .Some(404)
+}
