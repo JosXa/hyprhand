@@ -31,7 +31,7 @@ On screenshots Jev looks at the whole window, then at an enlarged crop around it
 2. Act on ids: `click eN`, `type "text" --into eN`, `set-value eN 5`, `read eN`.
 3. Observe again to confirm. Element ids are valid until your next `observe` or `find`; `check`, `wait-for`, and `do` leave them alone.
 
-Windows marked `no-a11y` (Electron apps such as Discord, Slack, Vivaldi, WhatsApp) expose no elements. For those, take `hyprhand screenshot --window <w> --out /tmp/x.png`, read the image, and click with window-relative coordinates: `hyprhand click 600,878 --in discord`. Screenshots never show the agent cursors. A capture is at most 1568 px per side, so whole-desktop shots do not exist: pick the window, and for a large window pick the part you need with `--region x,y,w,h --in <w>` (window-relative).
+Windows marked `no-a11y` (Electron apps such as Discord, Slack, Vivaldi, WhatsApp) expose no elements. For those, take `hyprhand screenshot --window <w> --out /tmp/x.png`, read the image, and click with global coordinates. On a scaled display the image has more pixels than the layout, so convert each image pixel with the `origin` and `scale` that `screenshot` prints: `x = origin.x + px / scale`, `y = origin.y + py / scale`. With origin 1480,834 and scale 1.3333, pixel 800,1170 is `hyprhand click 2080,1712`. If your image viewer shrank the picture, first scale back to its real size. Screenshots never show the agent cursors. A capture is at most 1568 px per side, so whole-desktop shots do not exist: pick the window, and for a large window pick the part you need with `--region x,y,w,h --in <w>` (window-relative).
 
 ## Commands
 

@@ -74,7 +74,7 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             name: "screenshot",
-            summary: "Capture one window or region, at most 1568 px per side (cursor overlay is hidden)",
+            summary: "Capture one window or region, at most 1568 px per side (cursor overlay is hidden). The image has real pixels: click its pixel px,py at origin.x + px / scale, origin.y + py / scale (global x,y)",
             positional: [],
             options: [
                 text("window", "Window target"),

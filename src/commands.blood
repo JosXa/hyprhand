@@ -68,7 +68,7 @@ fn Call.screenshot(c: Call) -> Outcome needs { World } fails { hyprhand.Problem 
     if named is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) }
     let area = hyprhand.capture.choose_area(base, c.given.text("region"), hyprhand.hypr.list_monitors()?)?
     let shot = c.me.shoot(area, c.given.text("out"), [])?
-    .Data(hyprhand.json.object([("path", hyprhand.json.words(shot.path)), ("origin", hyprhand.json.place(area.x, area.y)), ("size", hyprhand.json.place(area.w, area.h))]))
+    .Data(hyprhand.json.object([("path", hyprhand.json.words(shot.path)), ("origin", hyprhand.json.place(area.x, area.y)), ("size", hyprhand.json.place(area.w, area.h)), ("scale", hyprhand.json.number(shot.scale))]))
 }
 
 fn Call.click(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
