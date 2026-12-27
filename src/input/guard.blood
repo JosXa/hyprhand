@@ -1,5 +1,8 @@
 namespace hyprhand.input
 
+const HOVER_FOCUS: i64 = 1
+const POINTER_ONLY: i64 = 2
+
 pub struct Desk { directory: str, signature: str, nested: bool, restores: bool }
 
 pub service Hands {
@@ -93,14 +96,14 @@ fn Desk.settle_debt(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor, Hands
 }
 
 fn Desk.resume_hover(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
-    if hyprhand.hypr.follow_mouse()? == 0 { hyprhand.hypr.set_follow_mouse(1)? }
+    if hyprhand.hypr.follow_mouse()? == POINTER_ONLY { hyprhand.hypr.set_follow_mouse(HOVER_FOCUS)? }
     d.record(Debt { hover: false, ..d.debt()? })?
 }
 
 fn Desk.pause_hover(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
-    if hyprhand.hypr.follow_mouse()? != 1 { return }
+    if hyprhand.hypr.follow_mouse()? != HOVER_FOCUS { return }
     d.record(Debt { hover: true, ..d.debt()? })?
-    hyprhand.hypr.set_follow_mouse(0)?
+    hyprhand.hypr.set_follow_mouse(POINTER_ONLY)?
 }
 
 pub fn Desk.with_input<R>(d: Desk, action: || -> Result<R, hyprhand.Problem> from { action }) -> R

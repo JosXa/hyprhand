@@ -9,6 +9,7 @@ struct Real {
     keys: Vec<u64>
     presses: u64
     exposed: bool
+    astray: bool
     tangled: bool
     missing: bool
     doom: Doom
@@ -36,7 +37,7 @@ fn take_step(mut r: Real) -> Step {
 }
 
 fn bench(follow: i64) -> std.sync.Shared<std.sync.Mutex<Real>> {
-    std.sync.Shared.new_mutex<Real>(Real { follow: follow, buttons: [], keys: [], presses: 0, exposed: false, tangled: false, missing: false, doom: .Never, remaining: 0, applied: false, dead: false })
+    std.sync.Shared.new_mutex<Real>(Real { follow: follow, buttons: [], keys: [], presses: 0, exposed: false, astray: false, tangled: false, missing: false, doom: .Never, remaining: 0, applied: false, dead: false })
 }
 
 layer Lab.Table(follow: i64): Lab {
@@ -59,7 +60,7 @@ fn answer(request: str) -> str needs { Lab } fails { hyprhand.Problem } {
     if request.starts_with("j/") { return "{}" }
     if request.starts_with("/repl") { return "" }
     if request.starts_with("/eval") {
-        let value = if std.text.contains(request, "follow_mouse = 0") { 0 } else { 1 }
+        let value: i64 = if std.text.contains(request, "follow_mouse = 0") { 0 } else { if std.text.contains(request, "follow_mouse = 2") { 2 } else { 1 } }
         attempt(|mut r: Real| { r.follow = value })?
         return "ok"
     }
@@ -83,6 +84,7 @@ fn change_held(mut r: Real, held: Held, down: bool) {
 fn handle(mut r: Real, stroke: Stroke) {
     if stroke is .Up { held } { return change_held(mut r, held, false) }
     if r.follow == 1 { r.exposed = true }
+    if r.follow == 0 && stroke is .Wheel { .. } { r.astray = true }
     if r.buttons.len() + r.keys.len() > 0 { r.tangled = true }
     match stroke {
         .Down { held } => change_held(mut r, held, true),
@@ -178,6 +180,18 @@ test "input leaves nothing held down and hover focus as it was" {
             assert drag_and_press()
             assert is_clean(1)
             assert Lab.look().presses == 0
+        }
+    }
+}
+
+test "the wheel turns over the window under the pointer, not the focused one" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { BenchDisk, hyprhand.hypr.Compositor.Bench, Hands.Bench, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            desk().with_input() { try scroll(5, 6, Notch { across: 0, along: -1 }, 3) }?
+            assert Lab.look().presses == 3
+            assert !Lab.look().astray
+            assert is_clean(1)
         }
     }
 }
