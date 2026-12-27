@@ -102,6 +102,10 @@ test('dispatcher serializes arguments as Lua values with escaped strings', () =>
   assert.equal(dispatcher('window.float', { action: 'toggle', window: 'address:0x1' }), 'hl.dsp.window.float({ action = "toggle", window = "address:0x1" })')
 })
 
+test('a blank target never stands for a window', () => {
+  for (const blank of ['', ' ']) assert.throws(() => resolveWindow(blank, [window()]), /A window is required/)
+})
+
 test('resolveWindow errors carry the NO_WINDOW code', () => {
   assert.throws(() => resolveWindow('nothing-like-this', [window()]), (error) => error.code === 'NO_WINDOW')
 })
