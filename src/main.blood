@@ -36,12 +36,16 @@ fn show(session: str, text: str) needs { std.sys.Poll, std.sys.Unix, std.sys.Net
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, hyprhand.dbus.Error, hyprhand.wayland.Error } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, hyprhand.wayland.Kernel, std.Unsafe } {
         if std.sys.Env.arg(0) == .Some("globals") {
             let screen = hyprhand.wayland.connect("/run/user/1000/wayland-1")?
             defer { hyprhand.wayland.Connection.close(move screen) }
             let (_, globals) = screen.globals(PATIENCE)?
             for g in globals { std.sys.Stdio.write_out("${g.interface} ${g.version}\n")? }
+            return 0
+        }
+        if std.sys.Env.arg(0) == .Some("overlay") {
+            hyprhand.cursors.serve(std.sys.Env.arg(1) ?? "/tmp", std.sys.Env.arg(2) ?? "")?
             return 0
         }
         let address = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=/run/user/1000/bus"

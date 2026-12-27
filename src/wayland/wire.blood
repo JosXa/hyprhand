@@ -1,7 +1,5 @@
 namespace hyprhand.wayland
 
-pub struct Garbled {}
-
 pub struct Request { object: u32, opcode: u16, body: Vec<u8> }
 
 fn put_word(mut out: Vec<u8>, value: u32) {
@@ -42,10 +40,10 @@ fn word_at(data: [u8], at: u64) -> u32 {
     data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
 }
 
-pub fn event_length(data: [u8]) -> Option<u64> fails { Garbled } {
+pub fn event_length(data: [u8]) -> Option<u64> fails { Error } {
     if data.len() < 8 { return .None }
     let length = (word_at(data, 4) >> 16).to_u64()
-    if length < 8 || length % 4 != 0 { fail Garbled {} }
+    if length < 8 || length % 4 != 0 { fail .Garbled }
     if data.len() < length { .None } else { .Some(length) }
 }
 
@@ -59,20 +57,20 @@ pub struct Arguments { at: u64 }
 
 pub fn arguments() -> Arguments { Arguments { at: 0 } }
 
-pub fn Event.uint(e: Event, mut args: Arguments) -> u32 fails { Garbled } {
-    if e.body.len() < args.at + 4 { fail Garbled {} }
+pub fn Event.uint(e: Event, mut args: Arguments) -> u32 fails { Error } {
+    if e.body.len() < args.at + 4 { fail .Garbled }
     let value = word_at(e.body, args.at)
     args.at += 4
     value
 }
 
-pub fn Event.int(e: Event, mut args: Arguments) -> i32 fails { Garbled } { e.uint(mut args)?.to_i32() }
+pub fn Event.int(e: Event, mut args: Arguments) -> i32 fails { Error } { e.uint(mut args)?.to_i32() }
 
-pub fn Event.string(e: Event, mut args: Arguments) -> str fails { Garbled } {
+pub fn Event.string(e: Event, mut args: Arguments) -> str fails { Error } {
     let length = e.uint(mut args)?.to_u64()
     if length == 0 { return "" }
     let padded = (length + 3) / 4 * 4
-    if e.body.len() < args.at + padded { fail Garbled {} }
+    if e.body.len() < args.at + padded { fail .Garbled }
     let text = std.text.from_utf8_lossy(e.body[args.at..args.at + length - 1])
     args.at += padded
     text

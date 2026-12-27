@@ -188,3 +188,13 @@ pub fn Stage.step(mut s: Stage, now: i64) -> Vec<Answer> {
     s.cursors.retain({ c => !c.is_gone(now) })
     answers
 }
+pub fn Stage.next_change(s: Stage, now: i64) -> Option<i64> {
+    let soonest: Option<i64> = .None
+    for c in s.cursors {
+        let fades = std.num.max(c.last_active, c.typing_until) + LINGER
+        let moving = c.travel is .Some(_) || c.ripples.len() > 0 || c.highlights.len() > 0
+        let change = if moving || fades <= now { now } else if c.typing_until > now { c.typing_until } else { fades }
+        soonest = .Some(std.num.min(soonest ?? change, change))
+    }
+    soonest
+}

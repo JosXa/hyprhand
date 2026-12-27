@@ -4,7 +4,7 @@ Package {
     src: "src"
     entry: "hyprhand.main"
     ffi: Ffi {
-        symbols: ["memfd_create", "ftruncate", "mmap", "munmap", "close", "sendmsg"]
+        symbols: ["memfd_create", "ftruncate", "mmap", "munmap", "close", "memcpy", "sendmsg"]
     }
     deps: [Dep { name: "svg", source: .Blood }]
 }

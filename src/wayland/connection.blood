@@ -2,6 +2,7 @@ namespace hyprhand.wayland
 
 pub enum Error {
     Garbled
+    Missing(str)
     Closed
     TimedOut
     Rejected { object: u32, code: u32, message: str }
@@ -12,6 +13,7 @@ pub enum Error {
 pub fn Error.message(e: Error) -> str {
     match e {
         .Garbled => "the compositor sent a malformed message",
+        .Missing(name) => "the compositor does not offer $name",
         .Closed => "the compositor closed the connection",
         .TimedOut => "the compositor did not answer in time",
         .Rejected { object, code, message } => "the compositor rejected object $object (code $code): $message",
@@ -60,17 +62,17 @@ pub fn Connection.receive(mut c: Connection) needs { std.sys.Net } fails { Error
 
 pub fn Connection.pending(mut c: Connection) -> Option<Event> fails { Error } {
     loop {
-        let .Some(length) = event_length(c.received.view_of()) catch { _ => fail Error.Garbled } else { return .None }
+        let .Some(length) = event_length(c.received.view_of())? else { return .None }
         let event = decode_event(c.received.view_of()[0..length])
         c.received.consume(length)
         if event.object != DISPLAY { return .Some(event) }
         let args = arguments()
         if event.opcode == 1 {
-            c.free_ids.push(event.uint(mut args) catch { _ => fail Error.Garbled })
+            c.free_ids.push(event.uint(mut args)?)
         } else {
-            let object = event.uint(mut args) catch { _ => fail Error.Garbled }
-            let code = event.uint(mut args) catch { _ => fail Error.Garbled }
-            let message = event.string(mut args) catch { _ => fail Error.Garbled }
+            let object = event.uint(mut args)?
+            let code = event.uint(mut args)?
+            let message = event.string(mut args)?
             fail Error.Rejected { object: object, code: code, message: message }
         }
     }
@@ -107,9 +109,9 @@ pub fn Connection.globals(mut c: Connection, timeout_ns: i64) -> (u32, Vec<Globa
     for event in c.round_trip(timeout_ns)? {
         if event.object != registry || event.opcode != 0 { continue }
         let args = arguments()
-        let name = event.uint(mut args) catch { _ => fail Error.Garbled }
-        let interface = event.string(mut args) catch { _ => fail Error.Garbled }
-        let version = event.uint(mut args) catch { _ => fail Error.Garbled }
+        let name = event.uint(mut args)?
+        let interface = event.string(mut args)?
+        let version = event.uint(mut args)?
         globals.push(Global { name: name, interface: interface, version: version })
     }
     (registry, globals)
