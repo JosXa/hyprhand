@@ -1,0 +1,21 @@
+namespace hyprhand.cursors
+
+pub const HIDE_PATIENCE: i64 = 400_000_000
+
+@derive(Eq, Hash, Copy, Show)
+pub enum Hold {
+    Open
+    Asked { since: i64 }
+    Held { confirmed: bool }
+}
+
+pub fn Hold.wants_hidden(h: Hold) -> bool { !(h is .Open) }
+
+pub fn Hold.deadline(h: Hold) -> Option<i64> { if h is .Asked { since } { .Some(since + HIDE_PATIENCE) } else { .None } }
+
+pub fn Hold.settle(mut h: Hold, settled: bool, now: i64) -> Option<bool> {
+    let .Some(deadline) = h.deadline() else { return .None }
+    if !settled && now < deadline { return .None }
+    h = .Held { confirmed: settled }
+    .Some(settled)
+}

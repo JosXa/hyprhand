@@ -1,7 +1,6 @@
 namespace hyprhand.cursors
 
 const FRAME: i64 = 8_000_000
-const HIDE_PATIENCE: i64 = 400_000_000
 const IDLE: i64 = 60_000_000_000
 const LONGEST_LINE: u64 = 65536
 const WAYLAND: u64 = 0
@@ -19,8 +18,7 @@ linear struct Client {
     id: u64
     fd: std.os.Fd
     inbox: std.bytes.Bytes
-    hiding_since: Option<i64>
-    told_hidden: bool
+    hold: Hold
     closed: bool
 }
 
@@ -83,8 +81,7 @@ fn Daemon.obey(mut d: Daemon, at: u64, line: str, now: i64) needs { std.sys.Net 
     match message.op {
         "ping" => d.clients[at].reply(Reply { ok: true, at: .None, agents: .Some([c.name.clone() for c in d.stage.cursors]), error: .None }),
         "hide" => {
-            d.clients[at].hiding_since = .Some(now)
-            d.clients[at].told_hidden = false
+            d.clients[at].hold = .Asked { since: now }
         },
         "quit" => {
             d.quitting = true
@@ -109,7 +106,7 @@ fn Daemon.admit(mut d: Daemon) needs { std.sys.Net, std.sys.Poll } {
     let id = d.next_id
     d.next_id += 1
     match try std.sys.Poll.register_fd(mut d.poller, fd.borrow(), std.sys.Token { raw: id }, std.sys.Interest.of(.Readable)) {
-        .Ok(_) => d.clients.push_linear(Client { id: id, fd: move fd, inbox: std.bytes.Bytes.new(), hiding_since: .None, told_hidden: false, closed: false }),
+        .Ok(_) => d.clients.push_linear(Client { id: id, fd: move fd, inbox: std.bytes.Bytes.new(), hold: .Open, closed: false }),
         .Err(_) => hang_up(move fd),
     }
 }
@@ -117,7 +114,7 @@ fn Daemon.admit(mut d: Daemon) needs { std.sys.Net, std.sys.Poll } {
 fn hang_up(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close(move fd) catch { _ => {} } }
 
 fn drop_client(move client: Client) needs { std.sys.Net } {
-    let Client { fd, id: _, inbox: _, hiding_since: _, told_hidden: _, closed: _ } = move client
+    let Client { fd, id: _, inbox: _, hold: _, closed: _ } = move client
     hang_up(move fd)
 }
 
@@ -136,11 +133,8 @@ fn Daemon.sweep(mut d: Daemon) needs { std.sys.Net, std.sys.Poll } {
 fn Daemon.settle(mut d: Daemon, now: i64) needs { std.sys.Net } {
     let settled = d.overlay.is_settled()
     for i in 0..d.clients.len() {
-        if d.clients[i].hiding_since is .Some(since) {
-            if !d.clients[i].told_hidden && (settled || now - since >= HIDE_PATIENCE) {
-                d.clients[i].told_hidden = true
-                d.clients[i].reply(done())
-            }
+        if d.clients[i].hold.settle(settled, now) is .Some(confirmed) {
+            d.clients[i].reply(if confirmed { done() } else { refusal("the screen did not confirm that the cursors are hidden") })
         }
     }
 }
@@ -171,9 +165,7 @@ fn Daemon.run(mut d: Daemon)
         if now - busy_at >= IDLE { return }
         let wake = frame_at ?? busy_at + IDLE
         for i in 0..d.clients.len() {
-            if d.clients[i].hiding_since is .Some(since) {
-                if !d.clients[i].told_hidden { wake = std.num.min(wake, since + HIDE_PATIENCE) }
-            }
+            if d.clients[i].hold.deadline() is .Some(deadline) { wake = std.num.min(wake, deadline) }
         }
         std.sys.Poll.wait(mut d.poller, mut events, .Some(std.num.max(wake - now, 0).to_u64())) catch { e => fail .Io(e) }
         for event in events {
@@ -189,7 +181,7 @@ fn Daemon.run(mut d: Daemon)
 }
 
 fn Daemon.clients_hiding(d: Daemon) -> bool {
-    for i in 0..d.clients.len() { if d.clients[i].hiding_since is .Some(_) && !d.clients[i].closed { return true } }
+    for i in 0..d.clients.len() { if d.clients[i].hold.wants_hidden() && !d.clients[i].closed { return true } }
     false
 }
 

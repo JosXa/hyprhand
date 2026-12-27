@@ -18,7 +18,7 @@ struct Output {
     height: u32
     scale: u32
     frame: u32
-    redraw: bool
+    swap: Swap
 }
 
 linear struct Sheet {
@@ -27,7 +27,6 @@ linear struct Sheet {
     height: u64
     pixels: hyprhand.wayland.Pixels
     buffers: [u32; 2]
-    busy: [bool; 2]
     drawn: [Vec<Area>; 2]
     shown: Vec<Area>
 }
@@ -75,7 +74,7 @@ pub fn Overlay.close(move o: Overlay) needs { std.sys.Net, hyprhand.wayland.Kern
 }
 
 fn release_sheet(move sheet: Sheet) needs { hyprhand.wayland.Kernel } {
-    let Sheet { pixels, surface: _, width: _, height: _, buffers: _, busy: _, drawn: _, shown: _ } = move sheet
+    let Sheet { pixels, surface: _, width: _, height: _, buffers: _, drawn: _, shown: _ } = move sheet
     hyprhand.wayland.Pixels.release(move pixels)
 }
 
@@ -104,7 +103,7 @@ fn add_output(mut c: hyprhand.wayland.Connection, registry: u32, s: Services, gl
     c.send(hyprhand.wayland.request(surface, 6))?
     Output {
         global: global, output: output, position: position, surface: surface, layer: layer, viewport: viewport, fraction: fraction,
-        x: 0, y: 0, width: 0, height: 0, scale: 120, frame: 0, redraw: false,
+        x: 0, y: 0, width: 0, height: 0, scale: 120, frame: 0, swap: swap(),
     }
 }
 
@@ -162,18 +161,23 @@ fn Overlay.handle(mut o: Overlay, event: hyprhand.wayland.Event)
         return
     }
     for i in 0..o.sheets.len() {
-        for k in 0..2 { if o.sheets[i].buffers[k] == event.object { o.sheets[i].busy[k] = false } }
+        for k in 0..2 {
+            if o.sheets[i].buffers[k] != event.object { continue }
+            let surface = o.sheets[i].surface
+            for j in 0..o.outputs.len() { if o.outputs[j].surface == surface { o.outputs[j].swap.released(k) } }
+        }
     }
     for i in 0..o.outputs.len() {
         if event.object == o.outputs[i].position && event.opcode == 0 {
             o.outputs[i].x = event.int(mut args)?
             o.outputs[i].y = event.int(mut args)?
-            o.outputs[i].redraw = true
+            o.outputs[i].swap.request()
         } else if event.object == o.outputs[i].fraction {
             o.outputs[i].scale = event.uint(mut args)?
-            o.outputs[i].redraw = true
+            o.outputs[i].swap.request()
         } else if event.object == o.outputs[i].frame {
             o.outputs[i].frame = 0
+            o.outputs[i].swap.framed()
         } else if event.object == o.outputs[i].layer {
             if event.opcode == 1 {
                 let global = o.outputs[i].global
@@ -184,7 +188,7 @@ fn Overlay.handle(mut o: Overlay, event: hyprhand.wayland.Event)
             o.connection.send(hyprhand.wayland.request(o.outputs[i].layer, 6).uint(serial))?
             o.outputs[i].width = event.uint(mut args)?
             o.outputs[i].height = event.uint(mut args)?
-            o.outputs[i].redraw = true
+            o.outputs[i].swap.request()
         }
     }
 }
@@ -200,9 +204,9 @@ fn Overlay.remove_output(mut o: Overlay, global: u32) needs { std.sys.Net } fail
     }
 }
 
-pub fn Overlay.redraw(mut o: Overlay) { for i in 0..o.outputs.len() { o.outputs[i].redraw = true } }
+pub fn Overlay.redraw(mut o: Overlay) { for i in 0..o.outputs.len() { o.outputs[i].swap.request() } }
 
-pub fn Overlay.is_settled(o: Overlay) -> bool { !o.outputs.any({ out => out.redraw || out.frame != 0 }) }
+pub fn Overlay.is_settled(o: Overlay) -> bool { !o.outputs.any({ out => !out.swap.is_settled() }) }
 
 fn Overlay.drop_sheets(mut o: Overlay, keep: |Sheet| -> bool) needs { std.sys.Net, hyprhand.wayland.Kernel } fails { hyprhand.wayland.Error } {
     let sheets = std.mem.replace(mut o.sheets, move Vec.new_linear<Sheet>())
@@ -229,7 +233,7 @@ fn Overlay.sheet_for(mut o: Overlay, output: Output) -> u64
     let pixels = hyprhand.wayland.Pixels.create(size * 2) catch { e => fail hyprhand.wayland.Error.System(e) }
     let sheet = Sheet {
         surface: output.surface, width: width, height: height, pixels: move pixels,
-        buffers: [0, 0], busy: [false, false], drawn: [[], []], shown: [],
+        buffers: [0, 0], drawn: [[], []], shown: [Area { x0: 0, y0: 0, x1: width.to_i64(), y1: height.to_i64() }],
     }
     match try o.share(mut sheet, output) {
         .Ok(_) => {},
@@ -239,6 +243,7 @@ fn Overlay.sheet_for(mut o: Overlay, output: Output) -> u64
         },
     }
     o.sheets.push_linear(move sheet)
+    for j in 0..o.outputs.len() { if o.outputs[j].surface == output.surface { o.outputs[j].swap.resized() } }
     o.sheets.len() - 1
 }
 
@@ -265,16 +270,12 @@ pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
     o.drop_sheets({ s => surfaces.contains(s.surface) })?
     for i in 0..o.outputs.len() {
         let output = o.outputs[i].clone()
-        if !output.redraw || output.width == 0 || output.height == 0 || (visible && output.frame != 0) { continue }
+        if !output.swap.stale || output.width == 0 || output.height == 0 { continue }
         let at = o.sheet_for(output)?
         let view = View { x: output.x.to_f64(), y: output.y.to_f64(), scale: output.scale.to_f64() / 120.0 }
         let whole = Area { x0: 0, y0: 0, x1: o.sheets[at].width.to_i64(), y1: o.sheets[at].height.to_i64() }
         let current = if visible { merge([a.overlap(whole) for a in o.painter.areas(stage, view, now)]) } else { [] }
-        if current.len() == 0 && o.sheets[at].shown.len() == 0 {
-            o.outputs[i].redraw = false
-            continue
-        }
-        let k = if !o.sheets[at].busy[0] { 0u64 } else if !o.sheets[at].busy[1] { 1u64 } else { continue }
+        let .Some(k) = o.outputs[i].swap.begin(visible, current.len() > 0) else { continue }
         for area in merge(joined(o.sheets[at].drawn[k], current)) {
             if visible {
                 let tile = o.painter.paint(stage, view, area, now) catch { _ => continue }
@@ -291,11 +292,9 @@ pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
         let frame = o.connection.new_id()
         o.connection.send(hyprhand.wayland.request(output.surface, 3).uint(frame))?
         o.connection.send(hyprhand.wayland.request(output.surface, 6))?
-        o.sheets[at].busy[k] = true
         o.sheets[at].drawn[k] = current.clone()
         o.sheets[at].shown = current
         o.outputs[i].frame = frame
-        o.outputs[i].redraw = false
     }
 }
 
