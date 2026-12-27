@@ -30,7 +30,13 @@ sudo pacman -S nodejs grim ydotool wtype wf-recorder python-atspi at-spi2-core p
 systemctl --user enable --now ydotool
 ```
 
-For the Jev features, create a key at [console.typesafe.ai/keys](https://console.typesafe.ai/keys) and export it as `TYPESAFE_API_KEY`. Everything else works without it.
+**TypeSafe Jev is optional.** Only these commands and flags need an API key:
+
+- `hyprhand find "the Send button"` locates a control by description. Use `hyprhand click --find "the Send button"` to click it in one step.
+- `hyprhand check "the upload is complete"` checks the window once. `hyprhand wait-for "the upload is complete"` repeats the check until it passes or times out.
+- `hyprhand do "Open Settings, then select Appearance"` follows a sequence of instructions in one window.
+
+To use Jev, [create an API key](https://console.typesafe.ai/keys) and export it as `TYPESAFE_API_KEY`.
 
 Check the setup:
 
