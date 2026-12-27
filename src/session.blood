@@ -12,7 +12,11 @@ pub struct Session {
     environment: Vec<str>
 }
 
-pub fn Session.state_dir(s: Session) -> str { "${s.runtime}/hyprhand" }
+pub fn Session.state_dir(s: Session) -> str {
+    if !s.nested { return "${s.runtime}/hyprhand" }
+    let parts = std.text.split(s.display, "/")
+    "${s.runtime}/hyprhand/${parts[parts.len() - 1]}"
+}
 
 pub fn Session.command_socket(s: Session) -> str { "${s.runtime}/hypr/${s.signature}/.socket.sock" }
 

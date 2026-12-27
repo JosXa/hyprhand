@@ -59,3 +59,16 @@ fn save(directory: str, path: str, text: str) needs { std.sys.Fs } fails { hyprh
     std.sys.Fs.make_dir_all(directory) catch { e => fail hyprhand.problem("Cannot create $directory: $e") }
     std.sys.Fs.write_atomic(path, text) catch { e => fail hyprhand.problem("Cannot write $path: $e") }
 }
+
+pub fn Agent.recording_path(a: Agent, state_dir: str) -> str { "$state_dir/recordings/${slug_of(a.name)}.json" }
+
+pub fn Agent.save_recording(a: Agent, state_dir: str, text: str) needs { std.sys.Fs } fails { hyprhand.Problem } {
+    save("$state_dir/recordings", a.recording_path(state_dir), text)?
+}
+
+pub fn Agent.run_log(a: Agent) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000 * 1_000_000
+    "${a.cache}/runs/${std.text.replace(std.time.format_rfc3339(std.time.Timestamp { ns: now }), ":", "-")}-${slug_of(a.name)}.json"
+}
+
+pub fn Agent.save_run(a: Agent, path: str, text: str) needs { std.sys.Fs } fails { hyprhand.Problem } { save("${a.cache}/runs", path, text)? }

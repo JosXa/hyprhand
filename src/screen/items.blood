@@ -30,7 +30,7 @@ fn third(center: i64, size: i64, first: str, second: str, last: str) -> str {
     if center * 3 < size * 2 { first.clone() } else if center * 3 < size * 4 { second.clone() } else { last.clone() }
 }
 
-fn part_of_window(box: hyprhand.Box, window: hyprhand.Box) -> str {
+pub fn part_of_window(box: hyprhand.Box, window: hyprhand.Box) -> str {
     let vertical = third((box.y - window.y) * 2 + box.h, window.h, "top", "middle", "bottom")
     let horizontal = third((box.x - window.x) * 2 + box.w, window.w, "left", "center", "right")
     if vertical == "middle" && horizontal == "center" { "center" } else { "$vertical-$horizontal" }

@@ -197,4 +197,4 @@ pub fn find_window(needle: str, windows: Vec<Window>) -> Option<Window> fails { 
     prefer_visible([w.clone() for w in windows if pattern.is_match(w.app) || pattern.is_match(w.title)])
 }
 
-pub fn no_window(needle: str) -> hyprhand.Problem { hyprhand.problem("No window matches \"$needle\". Run \"hyprhand windows --all\" to list windows.") }
+pub fn no_window(needle: str) -> hyprhand.Problem { hyprhand.no_window("No window matches \"$needle\". Run \"hyprhand windows --all\" to list windows.") }

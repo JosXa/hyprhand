@@ -1,0 +1,104 @@
+namespace hyprhand.record
+
+const PROGRAM: str = "wf-recorder"
+const SIGINT: i32 = 2
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Recording { pid: u64, path: str, source: str, started_at: i64 }
+
+pub struct Wish { monitor: Option<str>, window: Option<str>, part: Option<str>, out: Option<str>, fps: u64 }
+
+pub struct Source { args: Vec<str>, name: str }
+
+fn millis_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn is_recorder(pid: u64) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.read_text("/proc/$pid/stat") catch { _ => return false }
+    let .Some(process) = hyprhand.process.parse_stat(stat) else { return false }
+    process.name == PROGRAM
+}
+
+fn running(agent: hyprhand.agent.Agent, state_dir: str) -> Option<Recording> needs { std.sys.Fs } {
+    let path = agent.recording_path(state_dir)
+    let text = std.sys.Fs.read_text(path) catch { _ => return .None }
+    let recording = std.json.decode<Recording>(text) catch { _ => return .None }
+    if is_recorder(recording.pid) { return .Some(recording) }
+    std.sys.Fs.remove(path) catch { _ => {} }
+    .None
+}
+
+fn even(side: i64) -> i64 { std.num.max(2, side / 2 * 2) }
+
+pub fn source_of(wish: Wish, monitors: Vec<hyprhand.hypr.Monitor>, windows: Vec<hyprhand.hypr.Window>) -> Source fails { hyprhand.Problem } {
+    if wish.monitor is .Some(name) {
+        for m in monitors { if m.name == name { return Source { args: ["-o", name.clone()], name: "monitor $name" } } }
+        fail hyprhand.problem("No monitor \"$name\"; see hyprhand monitors")
+    }
+    let box: Option<hyprhand.Box> = if wish.part is .Some(part) { .Some(hyprhand.capture.parse_box(part)?) } else if wish.window is .Some(needle) { .Some(hyprhand.act.window_named(needle, windows)?.bounds) } else { .None }
+    let .Some(b) = box else { fail hyprhand.problem("Pick what to record: --monitor NAME, --window W, or --region x,y,w,h (global)") }
+    let area = "${b.x},${b.y} ${even(b.w)}x${even(b.h)}"
+    Source { args: ["-g", area.clone()], name: area }
+}
+
+pub fn start(agent: hyprhand.agent.Agent, session: hyprhand.session.Session, wish: Wish) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, hyprhand.hypr.Compositor }
+    fails { hyprhand.Problem }
+{
+    if running(agent, session.state_dir()) is .Some(other) { fail hyprhand.problem("Already recording to ${other.path}; run hyprhand record stop first") }
+    let source = source_of(wish, hyprhand.hypr.list_monitors()?, hyprhand.hypr.list_windows(true)?)?
+    let began = std.sys.Clock.wall()
+    let stamp = std.text.replace(std.text.replace(std.time.format_rfc3339(began), ":", "-"), ".", "-")
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
+    let path = if wish.out is .Some(out) { std.path.resolve(out) catch { e => fail hyprhand.problem("Cannot record to $out: $e") } } else { "$home/Videos/hyprhand/$stamp-${hyprhand.agent.slug_of(agent.name)}.mp4" }
+    let folder = std.path.parent_in(std.path.host_flavor(), path) catch { _ => "/" }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail hyprhand.problem("Cannot create $folder: $e") }
+    let args: Vec<str> = ["-y"]
+    for word in source.args { args.push(word.clone()) }
+    for word in ["-f", path.clone(), "-c", "libx264", "-x", "yuv420p", "-r", "${wish.fps}", "-p", "preset=veryfast", "-p", "crf=28"] { args.push(word.clone()) }
+    let command = std.sys.Command { args: args, env: .Some(session.environment.clone()), ..std.sys.command(PROGRAM) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, detached: true, ..std.sys.SpawnOptions.piped() }) catch { e => fail hyprhand.problem("$PROGRAM could not start: $e") }
+    std.sys.Clock.sleep(std.time.Duration { ns: 600_000_000 })
+    let gone = match try child.try_wait() { .Ok(exit) => exit is .Some(_), .Err(_) => true }
+    if gone {
+        std.sys.IoChild.abort(move child)
+        fail hyprhand.problem("$PROGRAM exited right away; run it by hand to see why")
+    }
+    let recording = Recording { pid: child.pid().to_u64(), path: path, source: source.name, started_at: began.ns / 1_000_000 }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(refused) => {
+            let std.sys.IoDetachError { child: kept, error: _ } = move refused
+            std.sys.IoChild.abort(move kept)
+            fail hyprhand.problem("$PROGRAM could not be left running")
+        },
+    }
+    agent.save_recording(session.state_dir(), std.json.encode(recording))?
+    hyprhand.json.of(recording)?
+}
+
+pub fn stop(agent: hyprhand.agent.Agent, state_dir: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process }
+    fails { hyprhand.Problem }
+{
+    let .Some(recording) = running(agent, state_dir) else { fail hyprhand.problem("No recording is running for this agent") }
+    std.sys.Process.kill(recording.pid, SIGINT) catch { e => fail hyprhand.problem("Cannot stop $PROGRAM: $e") }
+    let tries: u64 = 0
+    while is_recorder(recording.pid) && tries < 150 {
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+        tries += 1
+    }
+    if is_recorder(recording.pid) { fail hyprhand.problem("$PROGRAM is still writing ${recording.path}; run hyprhand record stop again") }
+    std.sys.Fs.remove(agent.recording_path(state_dir)) catch { _ => {} }
+    let stat = std.sys.Fs.stat(recording.path) catch { e => fail hyprhand.problem("The recording ${recording.path} is missing: $e") }
+    hyprhand.json.object([
+        ("path", hyprhand.json.words(recording.path)), ("source", hyprhand.json.words(recording.source)),
+        ("seconds", hyprhand.json.whole((millis_now() - recording.started_at + 500) / 1000)),
+        ("megabytes", hyprhand.json.number((stat.len.to_f64() / 1.0e5).round() / 10.0)),
+    ])
+}
+
+pub fn status(agent: hyprhand.agent.Agent, state_dir: str) -> std.json.Value needs { std.sys.Fs } fails { hyprhand.Problem } {
+    if running(agent, state_dir) is .Some(recording) { return hyprhand.json.of(recording)? }
+    hyprhand.json.object([("recording", hyprhand.json.flag(false))])
+}

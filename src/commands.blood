@@ -1,0 +1,349 @@
+namespace hyprhand.commands
+
+pub enum Outcome { Words(str), Data(std.json.Value) }
+
+struct Call { me: hyprhand.act.Me, session: hyprhand.session.Session, given: hyprhand.cli.Settings }
+
+pub bundle World = {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, http.Client,
+    hyprhand.hypr.Compositor, hyprhand.input.Hands, hyprhand.cursors.Cursors, hyprhand.a11y.Desktop, hyprhand.capture.Camera
+}
+
+const OVERLAY_PATIENCE: i64 = 5_000_000_000
+
+fn Call.least(c: Call) -> f64 { c.given.number("min-confidence") ?? hyprhand.pilot.MIN_CONFIDENCE }
+
+fn Call.need(c: Call, name: str) -> str { c.given.text(name) ?? "" }
+
+fn Call.work_window(c: Call) -> Option<str> needs { std.sys.Fs } {
+    if c.given.text("in") is .Some(named) { return .Some(named) }
+    c.me.agent.remembered_window()
+}
+
+struct Picked { aim: Option<hyprhand.target.Aim>, found: Option<std.json.Value> }
+
+fn Call.pick(c: Call, name: str) -> Picked needs { World } fails { hyprhand.Problem } {
+    if c.given.text("find") is .Some(description) {
+        let found = hyprhand.pilot.locate(c.me, description, c.work_window(), c.least(), false)?
+        return Picked { aim: .Some(found.target), found: .Some(found.report) }
+    }
+    let .Some(reference) = c.given.text(name) else { return Picked { aim: .None, found: .None } }
+    Picked { aim: .Some(c.me.aim(reference, c.given.text("in"))?), found: .None }
+}
+
+fn Picked.required(p: Picked) -> hyprhand.target.Aim fails { hyprhand.Problem } {
+    let .Some(aim) = p.aim else { fail hyprhand.problem("A target is required: eN, a window id, or x,y") }
+    aim.clone()
+}
+
+fn Picked.with(p: Picked, result: std.json.Value) -> Outcome {
+    if p.found is .Some(report) { .Data(hyprhand.json.with_field(result, "found", report)) } else { .Data(result.clone()) }
+}
+
+fn Call.named_window(c: Call, name: str) -> hyprhand.hypr.Window needs { World } fails { hyprhand.Problem } {
+    hyprhand.act.window_named(c.need(name), hyprhand.hypr.list_windows(true)?)?
+}
+
+fn Call.assignment(c: Call) -> hyprhand.pilot.Assignment {
+    let goal = c.need("goal")
+    hyprhand.pilot.Assignment {
+        inputs: hyprhand.pilot.inputs_of(goal, c.given.list("input")), goal: goal,
+        steps: (c.given.number("steps") ?? 25.0).to_u64(), min_confidence: c.least(), dry_run: c.given.flag("dry-run"),
+    }
+}
+
+fn Call.observe(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let seen = c.me.observe(hyprhand.act.Look {
+        window: c.given.text("window"), part: c.given.text("region"), all: c.given.flag("all"), screenshot: c.given.flag("screenshot"),
+        annotated: c.given.flag("annotated"), out: c.given.text("out"), interactive_only: c.given.flag("interactive"), publish: true,
+    })?
+    if c.need("format") == "json" { .Data(hyprhand.json.of(seen)?) } else { .Words(seen.describe()) }
+}
+
+fn Call.screenshot(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let windows = hyprhand.hypr.list_windows(true)?
+    let base: Option<hyprhand.hypr.Window> = .None
+    if c.given.text("window") is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) } else if c.given.text("in") is .Some(needle) { base = .Some(hyprhand.act.window_named(needle, windows)?) }
+    let area = hyprhand.capture.choose_area(base, c.given.text("region"), hyprhand.hypr.list_monitors()?)?
+    let shot = c.me.shoot(area, c.given.text("out"), [])?
+    .Data(hyprhand.json.object([("path", hyprhand.json.words(shot.path)), ("origin", hyprhand.json.place(area.x, area.y)), ("size", hyprhand.json.place(area.w, area.h))]))
+}
+
+fn Call.click(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let button = hyprhand.input.parse_button(c.need("button"))?
+    let picked = c.pick("target")?
+    let how = hyprhand.act.Press { button: button, double: c.given.flag("double"), physical: c.given.flag("physical"), action: c.given.text("action"), stay: c.given.flag("stay"), label: c.given.text("label") }
+    picked.with(c.me.click(picked.required()?, how)?)
+}
+
+fn Call.type_text(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let picked = if c.given.text("find") is .Some(_) { c.pick("into")? } else if c.given.text("into") is .Some(into) { Picked { aim: .Some(c.me.aim(into, .None)?), found: .None } } else { Picked { aim: .None, found: .None } }
+    let how = hyprhand.act.Typing { append: c.given.flag("append"), submit: c.given.flag("submit"), keyboard: c.given.flag("keyboard"), stay: c.given.flag("stay") }
+    picked.with(c.me.type_text(picked.aim, c.need("text"), how)?)
+}
+
+fn Call.press(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let combos: Vec<str> = []
+    for words in c.given.list("keys") { for combo in std.text.split_whitespace(words) { combos.push(combo.clone()) } }
+    let target: Option<hyprhand.target.Aim> = if c.given.text("to") is .Some(to) { .Some(c.me.aim(to, .None)?) } else { .None }
+    let hold: Option<i64> = if c.given.number("hold") is .Some(millis) { .Some(millis.to_i64()) } else { .None }
+    .Data(c.me.press(target, combos, c.given.flag("stay"), c.given.flag("physical") || hold is .Some(_), hold)?)
+}
+
+fn has_desktop_entry(app: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let name = if app.ends_with(".desktop") { app.clone() } else { "$app.desktop" }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/"
+    let folders: Vec<str> = ["$home/.local/share"]
+    for folder in std.text.split(std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share", ":") { folders.push(folder.clone()) }
+    for folder in folders { if std.sys.Fs.exists("$folder/applications/$name") catch { _ => false } { return true } }
+    false
+}
+
+pub fn find_program(name: str, environment: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for entry in environment {
+        if !entry.starts_with("PATH=") { continue }
+        let folders = entry[5..entry.len()].clone()
+        for folder in std.text.split(folders, ":") {
+            let path = "$folder/$name"
+            if std.sys.Fs.exists(path) catch { _ => false } { return .Some(path) }
+        }
+    }
+    .None
+}
+
+pub fn short_name(app: str) -> str {
+    let words = std.text.split(std.text.replace(app, " ", "/"), "/")
+    let last = words[words.len() - 1]
+    let bare = if last.ends_with(".desktop") { last[0..last.len() - 8].clone() } else { last.clone() }
+    let parts = std.text.split(bare, ".")
+    parts[parts.len() - 1].clone()
+}
+
+fn newcomer(fresh: Vec<hyprhand.hypr.Window>, wanted: Option<str>, app: str) -> Option<hyprhand.hypr.Window> fails { hyprhand.Problem } {
+    if wanted is .Some(pattern) { return hyprhand.hypr.find_window(pattern, fresh)? }
+    let name = std.text.lower(short_name(app))
+    for w in fresh { if std.text.contains(std.text.lower(w.app), name) || std.text.contains(std.text.lower(w.title), name) { return .Some(w.clone()) } }
+    if fresh.len() > 0 { .Some(fresh[0].clone()) } else { .None }
+}
+
+fn Call.open_app(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let app = c.need("app")
+    let known = [w.address.clone() for w in hyprhand.hypr.list_windows(true)?]
+    let by_entry = !std.text.contains(app, " ") && find_program("gtk-launch", c.session.environment) is .Some(_) && has_desktop_entry(app)
+    let order = if by_entry { "gtk-launch $app" } else { app.clone() }
+    hyprhand.hypr.assert_focus_available()?
+    hyprhand.hypr.dispatch("hl.dsp.exec_cmd(${hyprhand.hypr.quoted(order)})")?
+    let deadline = std.sys.Clock.now().to_i64() + ((c.given.number("timeout") ?? 15.0) * 1.0e9).to_i64()
+    while std.sys.Clock.now().to_i64() < deadline {
+        std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
+        let fresh = [w.clone() for w in hyprhand.hypr.list_windows(true)? if !known.contains(w.address)]
+        if newcomer(fresh, c.given.text("wait"), app)? is .Some(window) {
+            c.me.agent.remember_window(window.address)?
+            return .Data(hyprhand.json.of(window)?)
+        }
+    }
+    fail hyprhand.problem("No new window matching \"${c.given.text("wait") ?? short_name(app)}\" appeared")
+}
+
+fn Call.move_window(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let workspace = c.need("workspace")
+    let window: Option<hyprhand.hypr.Window> = if c.given.text("target") is .Some(_) { .Some(c.named_window("target")?) } else { .None }
+    let follow = !c.given.flag("silent")
+    if follow { hyprhand.hypr.assert_focus_available()? }
+    let which = if window is .Some(w) { ", window = ${hyprhand.hypr.quoted("address:${w.address}")}" } else { "" }
+    hyprhand.hypr.dispatch("hl.dsp.window.move({ workspace = ${hyprhand.hypr.quoted(workspace)}, follow = $follow$which })")?
+    .Data(hyprhand.json.object([("moved", hyprhand.json.words(if window is .Some(w) { w.id.clone() } else { "active" })), ("workspace", hyprhand.json.words(workspace))]))
+}
+
+fn Call.tell_overlay(c: Call, message: hyprhand.cursors.Message) -> Option<hyprhand.cursors.Reply> needs { World } fails { hyprhand.Problem } {
+    hyprhand.cursors.ask_running(c.session.state_dir(), message, OVERLAY_PATIENCE) catch { e => fail hyprhand.problem(e.message()) }
+}
+
+fn Call.start_overlay(c: Call) needs { World } fails { hyprhand.Problem } {
+    let _ = hyprhand.cursors.ask(c.session.state_dir(), c.session.display_socket(), hyprhand.cursors.order("ping"), OVERLAY_PATIENCE) catch { e => fail hyprhand.problem(e.message()) }
+}
+
+fn Call.cursors(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    match c.need("action") {
+        "start" => {
+            c.start_overlay()?
+            .Data(hyprhand.json.object([("started", hyprhand.json.flag(true))]))
+        },
+        "stop" => {
+            let _ = c.tell_overlay(hyprhand.cursors.order("quit"))?
+            .Data(hyprhand.json.object([("stopped", hyprhand.json.flag(true))]))
+        },
+        "forget" => {
+            let _ = c.tell_overlay(hyprhand.cursors.Message { agent: .Some(c.me.agent.name.clone()), ..hyprhand.cursors.order("forget") })?
+            .Data(hyprhand.json.object([("forgot", hyprhand.json.words(c.me.agent.name))]))
+        },
+        "list" => {
+            let active: Vec<str> = if c.tell_overlay(hyprhand.cursors.order("ping"))? is .Some(reply) { reply.agents.clone() ?? [] } else { [] }
+            let mine = hyprhand.json.object([("name", hyprhand.json.words(c.me.agent.name)), ("color", hyprhand.json.words(c.me.agent.color))])
+            .Data(hyprhand.json.object([("me", mine), ("active", hyprhand.json.texts(active))]))
+        },
+        other => fail hyprhand.problem("Unknown cursors action \"$other\""),
+    }
+}
+
+fn Call.record(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let state = c.session.state_dir()
+    match c.need("action") {
+        "start" => .Data(hyprhand.record.start(c.me.agent, c.session, hyprhand.record.Wish {
+            monitor: c.given.text("monitor"), window: c.given.text("window"), part: c.given.text("region"), out: c.given.text("out"), fps: (c.given.number("fps") ?? 30.0).to_u64(),
+        })?),
+        "stop" => .Data(hyprhand.record.stop(c.me.agent, state)?),
+        "status" => .Data(hyprhand.record.status(c.me.agent, state)?),
+        other => fail hyprhand.problem("Unknown record action \"$other\""),
+    }
+}
+
+fn checked(outcome: Result<str, hyprhand.Problem>) -> std.json.Value {
+    match outcome { .Ok(text) => hyprhand.json.words(text), .Err(e) => hyprhand.json.words("FAIL: ${std.text.split(e.why, "\n")[0]}") }
+}
+
+fn count_windows() -> str needs { World } fails { hyprhand.Problem } { "${hyprhand.hypr.list_windows(true)?.len()} windows" }
+
+fn count_apps() -> str needs { World } fails { hyprhand.Problem } {
+    let count = hyprhand.a11y.root().child_count()
+    if count == 0 { fail hyprhand.problem("the accessibility bus lists no applications") }
+    "$count applications"
+}
+
+fn Call.overlay_state(c: Call) -> str needs { World } fails { hyprhand.Problem } {
+    c.start_overlay()?
+    "ok"
+}
+
+fn Call.doctor(c: Call) -> Outcome needs { World } {
+    let fields: Vec<(str, std.json.Value)> = []
+    for name in ["grim", "ydotool", "wtype", "wlrctl", "wf-recorder", "gtk-launch", "fc-match"] {
+        fields.push((name.clone(), if find_program(name, c.session.environment) is .Some(_) { hyprhand.json.flag(true) } else { hyprhand.json.words("missing") }))
+    }
+    let socket = "${c.session.runtime}/.ydotool_socket"
+    for entry in c.session.environment { if entry.starts_with("YDOTOOL_SOCKET=") { socket = entry[15..entry.len()].clone() } }
+    let listening = std.sys.Fs.exists(socket) catch { _ => false }
+    fields.push(("hyprland", checked(try count_windows())))
+    fields.push(("ydotoold", hyprhand.json.words(if listening { socket.clone() } else { "FAIL: no socket at $socket" })))
+    fields.push(("accessibility", checked(try count_apps())))
+    fields.push(("overlay", checked(try c.overlay_state())))
+    let account = hyprhand.jev.account()
+    fields.push(("jev", hyprhand.json.words(if account.key is .Some(_) { account.model.clone() } else { "TYPESAFE_API_KEY missing: find, --find and do are unavailable" })))
+    fields.push(("agent", hyprhand.json.words(c.me.agent.name)))
+    .Data(hyprhand.json.object(fields))
+}
+
+fn skill_path() -> str needs { std.sys.Fs, std.sys.Process } fails { hyprhand.Problem } {
+    let place = std.sys.Process.self_path() catch { e => fail hyprhand.problem("Cannot find this program: $e") }
+    place = std.path.resolve(place) catch { _ => place.clone() }
+    while (try std.path.parent_in(std.path.host_flavor(), place)) is .Ok(parent) {
+        let skill = "$parent/skills/hyprhand-computer-use/SKILL.md"
+        if std.sys.Fs.exists(skill) catch { _ => false } { return skill }
+        if parent == place { break }
+        place = parent
+    }
+    fail hyprhand.problem("The skill folder is not next to this program")
+}
+
+fn Call.run(c: Call, name: str) -> Outcome needs { World } fails { hyprhand.Problem } {
+    match name {
+        "do" => .Data(hyprhand.pilot.drive(c.me, c.assignment(), c.work_window())?),
+        "find" => .Data(hyprhand.pilot.locate(c.me, c.need("description"), c.work_window(), c.least(), true)?.report),
+        "check" => .Data(hyprhand.pilot.judge(c.me, c.need("statement"), c.work_window())?.report(c.need("statement"))),
+        "wait-for" => .Data(hyprhand.pilot.wait_for(c.me, c.need("condition"), c.work_window(), (c.given.number("timeout") ?? 30000.0).to_i64(), (c.given.number("interval") ?? 1000.0).to_i64())?),
+        "observe" => c.observe()?,
+        "screenshot" => c.screenshot()?,
+        "click" => c.click()?,
+        "move" => {
+            let picked = c.pick("target")?
+            picked.with(c.me.move_to(picked.required()?, c.given.flag("physical"), c.given.text("label"))?)
+        },
+        "drag" => {
+            let button = hyprhand.input.parse_button(c.need("button"))?
+            let from = c.me.aim(c.need("from"), c.given.text("in"))?
+            let to = c.me.aim(c.need("to"), c.given.text("in"))?
+            .Data(c.me.drag(from, to, button, (c.given.number("duration") ?? 700.0).to_i64(), c.given.flag("stay"))?)
+        },
+        "type" => c.type_text()?,
+        "key" => c.press()?,
+        "scroll" => {
+            let picked = c.pick("at")?
+            picked.with(c.me.scroll(picked.aim, c.need("direction"), (c.given.number("amount") ?? 3.0).to_u64())?)
+        },
+        "set-value" => {
+            let picked = c.pick("target")?
+            picked.with(c.me.set_value(picked.required()?, c.given.number("value") ?? 0.0)?)
+        },
+        "read" => {
+            let picked = c.pick("target")?
+            picked.with(hyprhand.act.read(picked.required()?)?)
+        },
+        "open-app" => c.open_app()?,
+        "windows" => .Data(hyprhand.json.of(hyprhand.hypr.list_windows(c.given.flag("all"))?)?),
+        "focus-window" => {
+            let window = c.named_window("target")?
+            hyprhand.hypr.focus(window.address)?
+            c.me.agent.remember_window(window.address)?
+            .Data(hyprhand.json.of(window)?)
+        },
+        "close-window" => {
+            let window = c.named_window("target")?
+            hyprhand.hypr.dispatch("hl.dsp.window.close({ window = ${hyprhand.hypr.quoted("address:${window.address}")} })")?
+            .Data(hyprhand.json.object([("closed", hyprhand.json.words(window.id))]))
+        },
+        "workspace" => {
+            hyprhand.hypr.assert_focus_available()?
+            hyprhand.hypr.dispatch("hl.dsp.focus({ workspace = ${hyprhand.hypr.quoted(c.need("workspace"))} })")?
+            .Data(hyprhand.json.object([("workspace", hyprhand.json.words(c.need("workspace")))]))
+        },
+        "move-window-workspace" => c.move_window()?,
+        "dispatch" => {
+            hyprhand.hypr.dispatch(c.need("expression"))?
+            .Data(hyprhand.json.object([("ok", hyprhand.json.flag(true))]))
+        },
+        "active-window" => {
+            for w in hyprhand.hypr.list_windows(true)? { if w.focused { return .Data(hyprhand.json.of(w)?) } }
+            .Data(.Null)
+        },
+        "monitors" => .Data(hyprhand.hypr.query("monitors")?),
+        "workspaces" => .Data(hyprhand.hypr.query("workspaces")?),
+        "cursor" => .Data(hyprhand.hypr.query("cursorpos")?),
+        "keybindings" => .Data(hyprhand.hypr.query("binds")?),
+        "cursors" => c.cursors()?,
+        "record" => c.record()?,
+        "doctor" => c.doctor(),
+        "skill-path" => .Words(skill_path()?),
+        _ => fail hyprhand.problem("Unknown command \"$name\""),
+    }
+}
+
+fn switched_off(name: str) -> bool needs { std.sys.Env } {
+    match std.text.lower(std.sys.Env.var(name) ?? "1") { "0" | "false" | "off" | "no" => true, _ => false }
+}
+
+pub fn invoke(name: str, input: Vec<hyprhand.cli.Entry>, chosen: Option<str>) -> Outcome
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Stdio, http.Client }
+    fails { hyprhand.Problem }
+{
+    let .Some(command) = hyprhand.cli.find_command(hyprhand.cli.commands(), name) else { fail hyprhand.problem("Unknown command \"$name\"") }
+    let given = hyprhand.cli.settings(command, input)?
+    let session = hyprhand.session.open_session()?
+    let agent = hyprhand.agent.identify(chosen, session.state_dir())
+    let desk = hyprhand.input.Desk { directory: session.state_dir(), signature: session.signature.clone(), nested: session.nested, restores: !switched_off("HYPRHAND_RESTORE") }
+    let troupe = hyprhand.cursors.Troupe { directory: session.state_dir(), display: session.display_socket(), name: agent.name.clone(), color: agent.color.clone(), complains: std.sys.Env.var_non_empty("HYPRHAND_DEBUG") is .Some(_) }
+    let call = Call { me: hyprhand.act.Me { agent: agent, desk: desk.clone() }, session: session.clone(), given: given }
+    provide {
+        hyprhand.hypr.Compositor.Live(session.command_socket()),
+        hyprhand.a11y.Desktop.Live(session.bus.clone(), session.uid),
+        hyprhand.input.Hands.Live(session.environment.clone(), session.event_socket(), session.nested),
+        hyprhand.input.Hands.Noted(desk.clone()),
+        hyprhand.capture.Camera.Grim(session.environment.clone()),
+        hyprhand.capture.Camera.Unveiled(desk.clone())
+    } {
+        if switched_off("HYPRHAND_CURSOR") {
+            provide { hyprhand.cursors.Cursors.Off } { call.run(name)? }
+        } else {
+            provide { hyprhand.cursors.Cursors.Live(troupe) } { call.run(name)? }
+        }
+    }
+}

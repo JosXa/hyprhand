@@ -1,0 +1,66 @@
+namespace hyprhand.screen
+
+@derive(Copy, Eq)
+pub enum Need { Never, WithoutItems, Always }
+
+pub struct Snapshot { source: image.Image, box: hyprhand.Box }
+
+pub struct Photo { jpeg: Vec<u8>, frame: hyprhand.capture.Area, crop: hyprhand.capture.Area, box: hyprhand.Box }
+
+pub struct Screen { window: hyprhand.hypr.Window, items: Vec<Item>, photo: Option<Photo>, signature: str }
+
+pub bundle Sight = { std.sys.Fs, std.sys.Clock, std.sys.Process, hyprhand.hypr.Compositor, hyprhand.capture.Camera, hyprhand.a11y.Desktop }
+
+pub fn take_snapshot(window: hyprhand.hypr.Window) -> Snapshot needs { hyprhand.capture.Camera } fails { hyprhand.Problem } {
+    Snapshot { source: hyprhand.capture.open_picture(hyprhand.capture.Camera.grab(window.bounds)?)?, box: window.bounds }
+}
+
+fn whole(box: hyprhand.Box) -> hyprhand.capture.Area { hyprhand.capture.Area { x: 0.0, y: 0.0, w: box.w.to_f64(), h: box.h.to_f64() } }
+
+pub fn Snapshot.photo(s: Snapshot, crop: Option<hyprhand.capture.Area>) -> Photo fails { hyprhand.Problem } {
+    let part = crop ?? whole(s.box)
+    let ready = hyprhand.capture.prepare(s.source, s.box.w.to_f64(), part, hyprhand.capture.ZOOMED_SIDE)?
+    let jpeg = image.jpeg_encode(ready.picture, 90) catch { e => fail hyprhand.problem("The screenshot could not be encoded: $e") }
+    Photo { jpeg: jpeg, frame: ready.frame, crop: part, box: s.box }
+}
+
+pub fn Photo.to_window(p: Photo, edges: hyprhand.capture.Edges) -> hyprhand.capture.Area { hyprhand.capture.answer_to_window(edges, p.frame, p.crop) }
+
+pub fn Photo.to_screen(p: Photo, edges: hyprhand.capture.Edges) -> hyprhand.Box {
+    let area = p.to_window(edges)
+    hyprhand.Box { x: (area.x + p.box.x.to_f64()).round().to_i64(), y: (area.y + p.box.y.to_f64()).round().to_i64(), w: area.w.round().to_i64(), h: area.h.round().to_i64() }
+}
+
+pub fn settled_window(chosen: hyprhand.hypr.Window, windows: Vec<hyprhand.hypr.Window>) -> Option<hyprhand.hypr.Window>
+    needs { hyprhand.hypr.Compositor }
+    fails { hyprhand.Problem }
+{
+    let moves = gathering_moves(chosen, windows)
+    if moves.len() == 0 { return frontmost_sibling(chosen, windows) }
+    for move_order in moves { hyprhand.hypr.dispatch(move_order)? }
+    frontmost_sibling(chosen, hyprhand.hypr.list_windows(true)?)
+}
+
+pub fn work_window(wanted: Option<str>) -> hyprhand.hypr.Window needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    let windows = hyprhand.hypr.list_windows(true)?
+    let chosen: Option<hyprhand.hypr.Window> = .None
+    if wanted is .Some(needle) { chosen = .Some(hyprhand.act.window_named(needle, windows)?) } else {
+        for w in windows { if w.focused { chosen = .Some(w.clone()) } }
+    }
+    let .Some(window) = chosen else { fail hyprhand.no_window("No focused window; pass --in <window>") }
+    let .Some(front) = settled_window(window, windows)? else { fail hyprhand.no_window("The window ${window.id} closed") }
+    front
+}
+
+pub fn read_screen(me: hyprhand.act.Me, anchor: hyprhand.hypr.Window, need: Need, publish: bool) -> Option<Screen>
+    needs { Sight }
+    fails { hyprhand.Problem }
+{
+    let .Some(window) = settled_window(anchor, hyprhand.hypr.list_windows(true)?)? else { return .None }
+    let seen = me.observe(hyprhand.act.Look { window: .Some(window.id.clone()), publish: publish, ..hyprhand.act.a_glance() })?
+    let items = screen_items(seen.elements, window.bounds)
+    let photo: Option<Photo> = .None
+    if need == .Always || (need == .WithoutItems && items.len() == 0) { photo = .Some(take_snapshot(window)?.photo(.None)?) }
+    let pixels: Option<Vec<u8>> = if photo is .Some(p) { .Some(p.jpeg.clone()) } else { .None }
+    .Some(Screen { signature: signature(items, pixels), window: window, items: items, photo: photo })
+}

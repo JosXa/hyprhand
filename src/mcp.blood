@@ -1,0 +1,190 @@
+namespace hyprhand.mcp
+
+pub const VERSION: str = "0.2.0"
+const NEWEST_KNOWN: str = "2025-06-18"
+const LOOK_AGAIN: i64 = 5_000_000
+const HOUR: i64 = 3_600_000_000_000
+
+pub enum Response {
+    Silence
+    Say(std.json.Value)
+    Run { id: std.json.Value, order: str }
+}
+
+fn property(spec: hyprhand.cli.Spec) -> std.json.Value {
+    let shape: Vec<(str, std.json.Value)> = match spec.kind {
+        .Text => [("type", hyprhand.json.words("string"))],
+        .Number => [("type", hyprhand.json.words("number"))],
+        .Flag => [("type", hyprhand.json.words("boolean"))],
+        .List => [("type", hyprhand.json.words("array")), ("items", hyprhand.json.object([("type", hyprhand.json.words("string"))]))],
+    }
+    shape.push(("description", hyprhand.json.words(spec.about)))
+    if spec.fallback is .Some(fallback) {
+        shape.push(("default", if spec.kind == .Number { hyprhand.json.number(std.num.parse_f64(fallback) catch { _ => 0.0 }) } else { hyprhand.json.words(fallback) }))
+    }
+    hyprhand.json.object(shape)
+}
+
+fn tool_name(command: str) -> str { std.text.replace(command, "-", "_") }
+
+pub fn schema(command: hyprhand.cli.Command) -> std.json.Value {
+    let agent = hyprhand.json.object([("type", hyprhand.json.words("string")), ("description", hyprhand.json.words("Agent name; each agent gets its own cursor, remembered window, and element ids"))])
+    let properties: Vec<(str, std.json.Value)> = [("agent", agent)]
+    for spec in command.options { properties.push((spec.name.clone(), property(spec))) }
+    let required = [spec.name.clone() for spec in command.options if spec.required]
+    let shape: Vec<(str, std.json.Value)> = [("type", hyprhand.json.words("object")), ("properties", hyprhand.json.object(properties))]
+    if required.len() > 0 { shape.push(("required", hyprhand.json.texts(required))) }
+    hyprhand.json.object(shape)
+}
+
+fn offered() -> Vec<hyprhand.cli.Command> { [c.clone() for c in hyprhand.cli.commands() if c.name != "skill-path"] }
+
+pub fn tools() -> std.json.Value {
+    hyprhand.json.list([hyprhand.json.object([("name", hyprhand.json.words(tool_name(c.name))), ("description", hyprhand.json.words(c.summary)), ("inputSchema", schema(c))]) for c in offered()])
+}
+
+fn answer(id: std.json.Value, part: str, body: std.json.Value) -> std.json.Value {
+    hyprhand.json.object([("jsonrpc", hyprhand.json.words("2.0")), ("id", id.clone()), (part.clone(), body.clone())])
+}
+
+fn refusal(id: std.json.Value, code: i64, why: str) -> std.json.Value {
+    answer(id, "error", hyprhand.json.object([("code", hyprhand.json.whole(code)), ("message", hyprhand.json.words(why))]))
+}
+
+pub fn tool_result(id: std.json.Value, text: str, failed: bool) -> std.json.Value {
+    let content = hyprhand.json.list([hyprhand.json.object([("type", hyprhand.json.words("text")), ("text", hyprhand.json.words(text))])])
+    let fields: Vec<(str, std.json.Value)> = if failed { [("isError", hyprhand.json.flag(true)), ("content", content)] } else { [("content", content)] }
+    answer(id, "result", hyprhand.json.object(fields))
+}
+
+fn welcome(params: std.json.Value) -> std.json.Value {
+    let asked = hyprhand.hypr.text_of(params, "protocolVersion")
+    hyprhand.json.object([
+        ("protocolVersion", hyprhand.json.words(if asked == "" { NEWEST_KNOWN.clone() } else { asked })),
+        ("capabilities", hyprhand.json.object([("tools", hyprhand.json.object([]))])),
+        ("serverInfo", hyprhand.json.object([("name", hyprhand.json.words("hyprhand")), ("version", hyprhand.json.words(VERSION))])),
+    ])
+}
+
+fn run_tool(id: std.json.Value, params: std.json.Value) -> Response {
+    let wanted = hyprhand.hypr.text_of(params, "name")
+    for c in offered() {
+        if tool_name(c.name) != wanted { continue }
+        return .Run { id: id.clone(), order: std.json.Value.encode(hyprhand.json.object([("name", hyprhand.json.words(c.name)), ("arguments", hyprhand.hypr.field(params, "arguments"))])) }
+    }
+    .Say(tool_result(id, "Unknown tool $wanted", true))
+}
+
+pub fn respond(line: str) -> Response {
+    if std.text.trim(line).len() == 0 { return .Silence }
+    let message = std.json.Value.parse(line) catch { e => return .Say(refusal(.Null, -32700, "Parse error: $e")) }
+    let id = message.get("id") catch { _ => return .Silence }
+    let params = hyprhand.hypr.field(message, "params")
+    let method = hyprhand.hypr.text_of(message, "method")
+    match method {
+        "initialize" => .Say(answer(id, "result", welcome(params))),
+        "tools/list" => .Say(answer(id, "result", hyprhand.json.object([("tools", tools())]))),
+        "ping" => .Say(answer(id, "result", hyprhand.json.object([]))),
+        "tools/call" => run_tool(id, params),
+        _ => .Say(refusal(id, -32601, "Method not found: $method")),
+    }
+}
+
+pub struct Order { name: str, input: Vec<hyprhand.cli.Entry>, agent: Option<str> }
+
+fn word_of(value: std.json.Value) -> str { value.as_str() ?? value.encode() }
+
+pub fn read_order(text: str) -> Order fails { hyprhand.Problem } {
+    let order = std.json.Value.parse(text) catch { e => fail hyprhand.problem("The call is not JSON: $e") }
+    let input: Vec<hyprhand.cli.Entry> = []
+    let agent: Option<str> = .None
+    if hyprhand.hypr.field(order, "arguments") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].is_null() { continue }
+            if keys[i] == "agent" {
+                agent = .Some(word_of(values[i]))
+                continue
+            }
+            let words: Vec<Option<str>> = if values[i] is .List { items } { [.Some(word_of(items[at])) for at in 0..items.len()] } else { [.Some(word_of(values[i]))] }
+            if words.len() > 0 { input.push(hyprhand.cli.Entry { key: keys[i].clone(), values: words }) }
+        }
+    }
+    Order { name: hyprhand.hypr.text_of(order, "name"), input: input, agent: agent }
+}
+
+linear struct Job { id: std.json.Value, child: std.sys.IoChild, output: std.bytes.Bytes }
+
+fn begin(id: std.json.Value, order: str) -> Job needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.Command { args: ["call"], ..std.sys.command(std.sys.Process.self_path()?) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+    child.write_all(order) catch { _ => {} }
+    child.close_stdin()
+    Job { id: id.clone(), child: move child, output: std.bytes.Bytes.new() }
+}
+
+fn drain(mut job: Job) {
+    loop {
+        let count = job.child.read_stdout_within(mut job.output, 0) catch { _ => 0 }
+        if count == 0 { return }
+    }
+}
+
+fn finish(move job: Job) -> std.json.Value needs { std.sys.Process } {
+    drain(mut job)
+    let Job { id, child, output } = move job
+    let text = std.text.from_utf8_lossy(std.bytes.Bytes.view_of(output))
+    let ended = std.sys.IoChild.close(move child) catch { e => return tool_result(id, "The call was lost: $e", true) }
+    if ended.status == .Code(0) { return tool_result(id, std.text.trim_end(text), false) }
+    let why = std.text.trim(ended.stderr)
+    let prefix = "hyprhand: "
+    tool_result(id, if why.starts_with(prefix) { why[prefix.len()..why.len()].clone() } else { "hyprhand stopped unexpectedly: $why" }, true)
+}
+
+fn say(message: std.json.Value) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${message.encode()}\n")? }
+
+fn take_lines(mut inbox: std.bytes.Bytes) -> Vec<str> {
+    let text = std.bytes.Bytes.view_of(inbox)
+    let end: u64 = 0
+    for i in 0..text.len() { if text[i] == 10 { end = i + 1 } }
+    let lines = std.text.split(std.text.from_utf8_lossy(text[0..end]), "\n")
+    inbox.consume(end)
+    lines
+}
+
+fn settle(move jobs: Vec<Job>) -> Vec<Job> needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let waiting = std.Vec.new_linear<Job>()
+    let answers: Vec<std.json.Value> = []
+    std.Vec.drain_with(move jobs) { move job =>
+        drain(mut job)
+        let ended = match try job.child.try_wait() { .Ok(exit) => exit is .Some(_), .Err(_) => true }
+        if ended { answers.push(finish(move job)) } else { waiting.push_linear(move job) }
+    }
+    for message in answers { say(message) catch { _ => {} } }
+    move waiting
+}
+
+pub fn serve() needs { std.sys.Process, std.sys.Stdio, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let stdin: std.os.Fd = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let jobs = std.Vec.new_linear<Job>()
+    let inbox = std.bytes.Bytes.new()
+    let open = true
+    while open || !jobs.is_empty_linear() {
+        let patience = if jobs.is_empty_linear() { HOUR } else { LOOK_AGAIN }
+        if !open { std.sys.Clock.sleep(std.time.Duration { ns: LOOK_AGAIN }) } else if hyprhand.net.wait_readable(stdin, std.sys.Clock.now().to_i64() + patience) catch { _ => true } {
+            open = (std.sys.Stdio.read_in(mut inbox) catch { _ => 0 }) > 0
+            for line in take_lines(mut inbox) {
+                match respond(line) {
+                    .Silence => {},
+                    .Say(message) => say(message) catch { _ => { open = false } },
+                    .Run { id, order } => match move try begin(id, order) {
+                        .Ok(job) => jobs.push_linear(move job),
+                        .Err(e) => say(tool_result(id, "The call could not start: $e", true)) catch { _ => { open = false } },
+                    },
+                }
+            }
+        }
+        jobs = settle(move jobs)?
+    }
+    std.Vec.drain_with(move jobs) { move job => { let _ = finish(move job) } }
+}

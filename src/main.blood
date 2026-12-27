@@ -1,56 +1,61 @@
 namespace hyprhand
 
-const PATIENCE: i64 = 2_000_000_000
+const LARGEST_CALL: u64 = 67_108_864
 
-@derive(std.Json)
-struct Request { windows: Vec<RequestWindow> }
-
-@derive(std.Json)
-struct RequestWindow { id: str, pid: u64, title: str, bounds: Vec<i64> }
-
-@derive(std.Json)
-struct Line { role: str, name: str, path: Vec<u64>, bounds: Vec<i64>, interactive: bool, description: Option<str>, actions: Vec<str>, states: Vec<str>, text: Option<str>, value: Option<f64>, window: str, pid: u64 }
-
-fn show(session: str, text: str) needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { hyprhand.dbus.Error, std.sys.IoError, std.json.Bad } {
-    let request = std.json.decode<Request>(text)?
-    let windows = [hyprhand.a11y.Window { id: w.id.clone(), pid: w.pid, title: w.title.clone(), bounds: hyprhand.Box { x: w.bounds[0], y: w.bounds[1], w: w.bounds[2], h: w.bounds[3] } } for w in request.windows]
-    provide { hyprhand.a11y.Desktop.Live(session.clone(), 1000) } {
-        let tree = hyprhand.a11y.dump(windows)
-        for e in tree.elements {
-            let value: Option<f64> = if e.value is .Some(range) { .Some(range.current) } else { .None }
-            let line = Line { role: e.role.clone(), name: e.name.clone(), path: e.path.clone(), bounds: [e.bounds.x, e.bounds.y, e.bounds.w, e.bounds.h], interactive: e.interactive, description: e.description.clone(), actions: e.actions.clone(), states: e.states.clone(), text: e.text.clone(), value: value, window: e.window.clone(), pid: e.pid }
-            std.sys.Stdio.write_out("${std.json.encode(line)}\n")?
-        }
+fn show(outcome: hyprhand.commands.Outcome, as_json: bool) -> str {
+    match outcome {
+        .Words(text) => if as_json { std.json.Value.encode(hyprhand.json.object([("text", hyprhand.json.words(text))])) } else { text.clone() },
+        .Data(value) => std.json.encode_pretty(value),
     }
 }
 
-pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, hyprhand.dbus.Error, hyprhand.wayland.Error } {
-    provide { std.sys.Host, hyprhand.wayland.Kernel, std.Unsafe } {
-        if std.sys.Env.arg(0) == .Some("globals") {
-            let screen = hyprhand.wayland.connect("/run/user/1000/wayland-1")?
-            defer { hyprhand.wayland.Connection.close(move screen) }
-            let (_, globals) = screen.globals(PATIENCE)?
-            for g in globals { std.sys.Stdio.write_out("${g.interface} ${g.version}\n")? }
+fn read_call() -> hyprhand.mcp.Order needs { std.sys.Stdio } fails { hyprhand.Problem } {
+    let bytes = std.sys.Stdio.read_all_bytes(LARGEST_CALL) catch { e => fail problem("The call could not be read: $e") }
+    hyprhand.mcp.read_order(std.text.from_utf8_lossy(std.bytes.Bytes.view_of(bytes)))?
+}
+
+fn answer(argv: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Stdio, http.Client }
+    fails { hyprhand.Problem }
+{
+    if argv.len() == 1 && argv[0] == "call" {
+        let order = read_call()?
+        return show(hyprhand.commands.invoke(order.name, order.input, order.agent)?, false)
+    }
+    let table = hyprhand.cli.commands()
+    let line = hyprhand.cli.parse_line(argv, table)
+    let command = hyprhand.cli.find_command(table, line.name)
+    if line.help { if command is .Some(known) { return known.help() } }
+    if line.name == "" || line.help { return hyprhand.cli.overview(table) }
+    if command is .None { fail problem("Unknown command \"${line.name}\"\n\n${hyprhand.cli.overview(table)}") }
+    show(hyprhand.commands.invoke(line.name, line.input, line.agent)?, line.json)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, hyprhand.wayland.Error } {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup,
+        http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, ..http.ClientReactorConfig.default() }),
+        hyprhand.wayland.Kernel, std.Unsafe
+    } {
+        let argv: Vec<str> = []
+        while std.sys.Env.arg(argv.len()) is .Some(word) { argv.push(word) }
+        if argv.len() == 3 && argv[0] == "overlay" {
+            hyprhand.cursors.serve(argv[1], argv[2])?
             return 0
         }
-        if std.sys.Env.arg(0) == .Some("overlay") {
-            hyprhand.cursors.serve(std.sys.Env.arg(1) ?? "/tmp", std.sys.Env.arg(2) ?? "")?
+        if argv.len() > 0 && argv[0] == "mcp" && !argv.contains("--help") {
+            hyprhand.mcp.serve()?
             return 0
         }
-        if std.sys.Env.arg(0) == .Some("ask") {
-            let words = std.json.decode<hyprhand.cursors.Message>(std.sys.Env.arg(3) ?? "")?
-            let reply = hyprhand.cursors.ask(std.sys.Env.arg(1) ?? "/tmp", std.sys.Env.arg(2) ?? "", words, 5_000_000_000) catch {
-                e => {
-                    std.sys.Stdio.write_out("${e.message()}\n")?
-                    return 1
-                },
-            }
-            std.sys.Stdio.write_out("${std.json.encode(reply)}\n")?
-            return 0
+        match try answer(argv) {
+            .Ok(text) => {
+                std.sys.Stdio.write_out("$text\n")?
+                0
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("hyprhand: ${e.why}")
+                1
+            },
         }
-        let address = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=/run/user/1000/bus"
-        let text = std.sys.Fs.read_text(std.sys.Env.arg(0) ?? "/dev/stdin")?
-        show(address, text)?
-        0
     }
 }

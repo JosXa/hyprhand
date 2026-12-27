@@ -59,7 +59,7 @@ fn Desk.send_noted(d: Desk, stroke: Stroke) needs { std.sys.Fs, Hands } fails { 
             owed.owe(held)
             d.record(owed)?
             if (try Hands.send(stroke)) is .Err(e) {
-                if e.untouched { d.record(before)? }
+                if e.cause == .NeverRan { d.record(before)? }
                 fail e
             }
         }
