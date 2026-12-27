@@ -1,0 +1,97 @@
+namespace hyprhand.cursors
+
+const FRAME: i64 = 8_000_000
+const IDLE: i64 = 60_000_000_000
+
+@derive(std.Json)
+pub struct Reply {
+    ok: bool
+    at: Option<Vec<i64>>
+    agents: Option<Vec<str>>
+    error: Option<str>
+}
+
+pub struct Letter { to: u64, reply: Reply }
+
+pub struct Heard { letters: Vec<Letter>, redraw: bool }
+
+struct Guest { id: u64, hold: Hold }
+
+pub struct Host { stage: Stage, guests: Vec<Guest>, visible: bool, quitting: bool, stepped_at: i64, busy_at: i64 }
+
+pub fn host(now: i64) -> Host { Host { stage: stage(), guests: [], visible: true, quitting: false, stepped_at: now, busy_at: now } }
+
+fn done() -> Reply { Reply { ok: true, at: .None, agents: .None, error: .None } }
+
+fn refusal(why: str) -> Reply { Reply { ok: false, at: .None, agents: .None, error: .Some(why.clone()) } }
+
+fn arrivals(answers: Vec<Answer>) -> Vec<Letter> {
+    answers.map({ a => Letter { to: a.ticket, reply: Reply { at: .Some([a.x, a.y]), ..done() } } })
+}
+
+fn only(to: u64, reply: Reply) -> Heard { Heard { letters: [Letter { to: to, reply: reply.clone() }], redraw: false } }
+
+pub fn Host.join(mut h: Host, id: u64) { h.guests.push(Guest { id: id, hold: .Open }) }
+
+pub fn Host.leave(mut h: Host, id: u64) { h.guests.retain({ g => g.id != id }) }
+
+fn Host.is_hiding(h: Host) -> bool {
+    for g in h.guests { if g.hold.wants_hidden() { return true } }
+    false
+}
+
+fn Host.hide(mut h: Host, from: u64, now: i64) -> Heard {
+    for i in 0..h.guests.len() {
+        if h.guests[i].id == from && h.guests[i].hold.ask(now) { return Heard { letters: [], redraw: false } }
+    }
+    only(from, refusal("this connection already hides the cursors"))
+}
+
+pub fn Host.hear(mut h: Host, from: u64, line: str, now: i64) -> Heard {
+    let message = std.json.decode<Message>(line) catch { _ => return only(from, refusal("this is not a cursor message")) }
+    match message.op {
+        "ping" => only(from, Reply { agents: .Some([c.name.clone() for c in h.stage.cursors]), ..done() }),
+        "hide" => h.hide(from, now),
+        "quit" => {
+            h.quitting = true
+            only(from, done())
+        },
+        "forget" => {
+            let letters = arrivals(h.stage.forget(message.agent.clone() ?? "agent"))
+            letters.push(Letter { to: from, reply: done() })
+            Heard { letters: letters, redraw: true }
+        },
+        "move" | "click" | "type" | "highlight" => Heard { letters: arrivals(h.stage.show(message, from, now)), redraw: true },
+        _ => only(from, refusal("unknown cursor operation ${message.op}")),
+    }
+}
+
+pub fn Host.turn(mut h: Host, now: i64) -> Heard {
+    let moved = h.stage.changes_between(h.stepped_at, now)
+    let letters = arrivals(h.stage.step(now))
+    h.stepped_at = now
+    let visible = !h.is_hiding()
+    let flipped = visible != h.visible
+    h.visible = visible
+    if h.stage.cursors.len() > 0 || h.guests.len() > 0 { h.busy_at = now }
+    Heard { letters: letters, redraw: moved || flipped }
+}
+
+pub fn Host.confirm(mut h: Host, settled: bool, now: i64) -> Vec<Letter> {
+    let letters: Vec<Letter> = []
+    for i in 0..h.guests.len() {
+        if h.guests[i].hold.settle(settled && !h.visible, now) is .Some(confirmed) {
+            letters.push(Letter { to: h.guests[i].id, reply: if confirmed { done() } else { refusal("the screen did not confirm that the cursors are hidden") } })
+        }
+    }
+    letters
+}
+
+pub fn Host.is_over(h: Host, now: i64) -> bool { h.quitting || now - h.busy_at >= IDLE }
+
+pub fn Host.wake(h: Host, now: i64) -> i64 {
+    if h.visible == h.is_hiding() { return now }
+    let wake = if h.stage.next_change(now) is .Some(change) { std.num.max(change, now + FRAME) } else { h.busy_at + IDLE }
+    for g in h.guests { if g.hold.deadline() is .Some(deadline) { wake = std.num.min(wake, deadline) } }
+    wake
+}

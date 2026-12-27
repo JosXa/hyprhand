@@ -31,6 +31,20 @@ fn Scene.compositor_holds(s: Scene, k: u64) -> bool {
 
 fn Scene.let_go(mut s: Scene, buffer: Option<u64>) { if buffer is .Some(k) { s.leaving[k] = true } }
 
+fn Scene.present(mut s: Scene, visible: bool, ink: bool) {
+    let .Some(k) = s.swap.begin(visible, ink) else { return }
+    if s.compositor_holds(k) { s.overwritten = true }
+    if s.sent is .Some(old) { s.let_go(old.buffer) }
+    s.sent = .Some(Sent { buffer: .Some(k), ink: ink, place: s.place })
+}
+
+fn empty_scene() -> Scene {
+    Scene {
+        swap: swap(), holds: [.Open, .Open], visible: true, cursor: false, place: false, sent: .None,
+        glass: Sent { buffer: .None, ink: false, place: false }, leaving: [false, false], overwritten: false,
+    }
+}
+
 fn Theatre.tick(m: Theatre, mut s: Scene, now: i64) {
     let visible = !s.holds[0].wants_hidden() && !s.holds[1].wants_hidden()
     if visible != s.visible {
@@ -38,12 +52,7 @@ fn Theatre.tick(m: Theatre, mut s: Scene, now: i64) {
         s.swap.request()
     }
     if m.skips_release { s.swap.busy = [false, false] }
-    let ink = visible && s.cursor
-    if s.swap.begin(visible, ink) is .Some(k) {
-        if s.compositor_holds(k) { s.overwritten = true }
-        if s.sent is .Some(old) { s.let_go(old.buffer) }
-        s.sent = .Some(Sent { buffer: .Some(k), ink: ink, place: s.place })
-    }
+    s.present(visible, visible && s.cursor)
     if m.gives_up { s.swap.stale = false }
     let settled = if m.ignores_frames { !s.swap.stale } else { s.swap.is_settled() }
     for i in 0..2 {
@@ -53,12 +62,7 @@ fn Theatre.tick(m: Theatre, mut s: Scene, now: i64) {
 }
 
 impl verify.Model<Scene, Deed> for Theatre {
-    fn init(m: Self, mut out: Vec<Scene>) {
-        out.push(Scene {
-            swap: swap(), holds: [.Open, .Open], visible: true, cursor: false, place: false, sent: .None,
-            glass: Sent { buffer: .None, ink: false, place: false }, leaving: [false, false], overwritten: false,
-        })
-    }
+    fn init(m: Self, mut out: Vec<Scene>) { out.push(empty_scene()) }
 
     fn actions(m: Self, s: Scene, mut out: Vec<Deed>) {
         for deed in [Deed.Appear, .Vanish, .Move, .Tick, .LateTick, .Repaint, .Resize] { out.push(deed) }
@@ -81,6 +85,7 @@ impl verify.Model<Scene, Deed> for Theatre {
                 n.swap.request()
             }
             .Move => {
+                if !s.cursor { return .None }
                 n.place = !s.place
                 if !m.moves_silently { n.swap.request() }
             }
@@ -181,4 +186,74 @@ test "each safeguard of the overlay is needed" {
 test "each step that keeps the picture current is needed" {
     progress(Theatre { loses_frames: true, ..sound() }).assert_violated()
     progress(Theatre { moves_silently: true, ..sound() }).assert_violated()
+}
+
+impl verify.Named<Deed> for Theatre { fn action_name(m: Self, deed: Deed) -> str { "$deed" } }
+
+struct RealOverlay { host: Host, scene: Scene, now: i64 }
+
+fn real_overlay() -> RealOverlay {
+    let h = host(0)
+    h.join(0)
+    h.join(1)
+    RealOverlay { host: h, scene: empty_scene(), now: 0 }
+}
+
+fn RealOverlay.tell(mut r: RealOverlay, from: u64, message: Message) fails { verify.Refused } {
+    let heard = r.host.hear(from, std.json.encode(message), r.now)
+    if heard.redraw { r.scene.swap.request() }
+    for letter in heard.letters { if !letter.reply.ok { fail verify.Refused {} } }
+}
+
+fn RealOverlay.draw_agent(mut r: RealOverlay, place: bool) fails { verify.Refused } {
+    r.tell(0, Message { label: .Some(if place { "there" } else { "here" }), seconds: .Some(600.0), ..order("type") })?
+    r.scene.place = place
+}
+
+fn RealOverlay.wake_up(mut r: RealOverlay) {
+    if r.host.turn(r.now).redraw { r.scene.swap.request() }
+    r.scene.present(r.host.visible, r.host.visible && r.host.stage.cursors.len() > 0)
+    let _ = r.host.confirm(r.scene.swap.is_settled(), r.now)
+}
+
+impl verify.Sut<Scene, Deed> for RealOverlay {
+    fn reset(mut sut: Self) { sut = real_overlay() }
+
+    fn apply(mut sut: Self, deed: Deed) fails { verify.Refused } {
+        match deed {
+            .Appear => sut.draw_agent(sut.scene.place)?,
+            .Vanish => sut.tell(0, order("forget"))?,
+            .Move => {
+                if sut.host.stage.cursors.len() == 0 { fail verify.Refused {} }
+                sut.draw_agent(!sut.scene.place)?
+            }
+            .Hide(i) => sut.tell(i, order("hide"))?,
+            .Close(i) => {
+                sut.host.leave(i)
+                sut.host.join(i)
+            }
+            .Tick => sut.wake_up(),
+            .LateTick => {
+                sut.now += HIDE_PATIENCE
+                sut.wake_up()
+            }
+            .Repaint | .Release(_) | .Resize => {
+                let .Some(next) = sound().step(sut.scene, deed) else { fail verify.Refused {} }
+                sut.scene = next
+            }
+        }
+    }
+
+    fn observe(sut: Self) -> Scene {
+        let seen = sut.scene
+        for g in sut.host.guests { seen.holds[g.id] = if g.hold is .Asked { .. } { .Asked { since: 0 } } else { g.hold } }
+        Scene { visible: sut.host.visible, cursor: sut.host.stage.cursors.len() > 0, ..seen }
+    }
+}
+
+test "the overlay's own rules take every step the model takes" {
+    let spec = verify.spec<Theatre, Scene, Deed>(sound())
+    let space = spec.explore(.{ name: "overlay" })
+    let real = real_overlay()
+    spec.conform(space, mut real, .{})
 }

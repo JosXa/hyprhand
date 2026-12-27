@@ -1,0 +1,74 @@
+namespace hyprhand.cursors
+
+fn line(op: str) -> str { std.json.encode(order(op)) }
+
+fn move_line(agent: str, x: f64) -> str { std.json.encode(Message { agent: .Some(agent.clone()), from: .Some([0.0, 0.0]), to: .Some([x, 0.0]), straight: .Some(true), ..order("move") }) }
+
+fn told(letters: Vec<Letter>, to: u64) -> Vec<bool> { [l.reply.ok for l in letters if l.to == to] }
+
+test "every line gets an answer, and nonsense gets a refusal" {
+    let h = host(0)
+    h.join(2)
+    assert told(h.hear(2, line("ping"), 0).letters, 2) == [true]
+    assert told(h.hear(2, line("juggle"), 0).letters, 2) == [false]
+    assert told(h.hear(2, "{", 0).letters, 2) == [false]
+    assert h.hear(2, line("hide"), 0).letters.len() == 0
+    assert told(h.hear(2, line("hide"), 0).letters, 2) == [false]
+}
+
+test "forgetting an agent answers both the traveller and the one who asked" {
+    let h = host(0)
+    h.join(2)
+    h.join(3)
+    assert h.hear(2, move_line("Ada", 900.0), 0).letters.len() == 0
+    let heard = h.hear(3, std.json.encode(Message { agent: .Some("Ada"), ..order("forget") }), 1)
+    assert told(heard.letters, 2) == [true]
+    assert told(heard.letters, 3) == [true]
+    assert heard.redraw
+}
+
+test "a hide is never confirmed while cursors are visible, whatever the screen reports" {
+    let h = host(0)
+    h.join(2)
+    let _ = h.hear(2, line("hide"), 0)
+    assert h.confirm(true, 0).len() == 0
+    assert h.wake(0) == 0
+    assert h.turn(0).redraw
+    assert h.confirm(false, 1).len() == 0
+    assert h.wake(1) == HIDE_PATIENCE
+    assert told(h.confirm(true, 2), 2) == [true]
+    h.leave(2)
+    assert h.wake(3) == 3
+    assert h.turn(3).redraw
+    assert h.visible
+}
+
+test "the overlay ends after a minute without cursors and guests" {
+    let h = host(0)
+    h.join(2)
+    let _ = h.hear(2, move_line("Ada", 0.0), 0)
+    h.leave(2)
+    let now: i64 = 0
+    while h.stage.cursors.len() > 0 {
+        let _ = h.turn(now)
+        assert !h.is_over(now)
+        assert h.wake(now) > now
+        now = h.wake(now)
+    }
+    assert now >= LINGER + FADE
+    assert now < LINGER + FADE + SECOND + IDLE
+    assert !h.is_over(now - 1)
+    let _ = h.turn(now)
+    assert h.is_over(h.wake(now))
+}
+
+test "a travelling cursor is drawn again at every turn, a resting one is not" {
+    let h = host(0)
+    h.join(2)
+    let _ = h.hear(2, move_line("Ada", 900.0), 0)
+    let _ = h.turn(1)
+    assert h.turn(20_000_000).redraw
+    assert h.turn(40_000_000).redraw
+    let _ = h.turn(SECOND)
+    assert !h.turn(SECOND + 1_000_000).redraw
+}
