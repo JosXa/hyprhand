@@ -9,7 +9,7 @@ Give your coding agent hands on your [Hyprland](https://hyprland.org) desktop. I
 ## What it feels like
 
 - **Every agent gets its own cursor.** Each one has a color and a name tag, ripples where it clicks, and fades out when its agent goes quiet. Several agents can work at once, and you can still tell who did what.
-- **You keep your mouse.** Most clicks and text go through the accessibility tree, so background windows get used without stealing your pointer or focus. When real input is unavoidable, hyprhand borrows the pointer briefly, gives it back, and stops typing the moment focus moves.
+- **You keep your mouse.** Most clicks and text go through the accessibility tree, so background windows get used without stealing your pointer or focus. For physical clicks, hyprhand checks the target again after moving the pointer and returns the pointer afterward. During keyboard typing, it watches for focus changes and stops if another window or a launcher takes focus.
 - **Agents describe what they want.** "Click the Send button" goes to [TypeSafe Jev](https://docs.typesafe.ai), a fast decision model. Jev picks the matching control in about 0.2 s, or finds it on a screenshot when an app has no accessibility. Jev also answers yes/no questions about the screen and can drive short step sequences on its own. Your main agent spends its tokens on thinking instead of squinting at screenshots.
 - **It records itself.** `hyprhand record` captures the screen, cursors included, which is how the demo above was made.
 - **It speaks MCP.** Any MCP client can use it, and it ships an agent skill for harnesses that load skills.
@@ -18,10 +18,12 @@ Give your coding agent hands on your [Hyprland](https://hyprland.org) desktop. I
 
 hyprhand is [houseplant software](https://www.hannahilea.com/blog/houseplant-programming) 🪴: "tiny software just for yourself", as Hannah Robertson puts it. It grows on my desktop (CachyOS, Hyprland, three monitors), and I tend it when a leaf wilts or it outgrows its pot. Cuttings are welcome: take one and let your agent repot it on your machine. From then on, it's yours to water. Pull requests may or may not take root. Happy growing!
 
+<!-- Release build in .github/workflows/ci.yml -->
 ```bash
-git clone https://github.com/JosXa/hyprhand.git ~/hyprhand
+git clone git@github.com:JosXa/hyprhand.git ~/hyprhand
 cd ~/hyprhand
-blood build --release -o bin/hyprhand
+blood pkg fetch
+blood build --frozen --release -o bin/hyprhand
 ln -s ~/hyprhand/bin/hyprhand ~/.local/bin/hyprhand
 ```
 
@@ -70,12 +72,18 @@ The skill teaches the agent the rest. If you want to look yourself, run `hyprhan
 
 ## Working on it
 
+<!-- Toolchain in package.blood and checks in .github/workflows/ci.yml -->
+The project pins Blood 0.0.25. Run the compiler checks and tests without a desktop:
+
 ```bash
-blood check
-blood test
+blood pkg fetch
+blood check --frozen
+blood test --frozen
 ```
 
-The tests need no desktop. They run against a fake compositor, clock, file system and keyboard, and the trickier parts are checked against small models: the cursor overlay's start, exit and hiding, and what happens to your pointer settings when hyprhand is killed halfway through a drag.
+The [input tests](src/act/interference.test.blood) change the window, focus or pointer between motion and the press. They also check that the marker and the click agree when an app reports physical pixels on a scaled display. Another app can still change the target after the last check.
+
+The [recovery tests](src/input/crash.test.blood) interrupt a drag and a key chord, then interrupt recovery a second time. They check that the next run can release held input and restore hover focus. The [overlay model](src/cursors/overlay.model.test.blood) checks two clients sharing two buffers. It assumes the compositor eventually releases buffers and the overlay gets time to repaint.
 
 ## Credits
 

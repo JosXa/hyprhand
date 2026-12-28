@@ -89,11 +89,14 @@ pub layer Hands.Noted(desk: Desk): Hands needs { std.sys.Fs, Hands } {
     ..
 }
 
-fn Desk.settle_debt(d: Desk, lease: Lease) needs { std.sys.Fs, hyprhand.hypr.Compositor, Hands } fails { hyprhand.Problem } {
+fn Desk.settle_debt(d: Desk, lease: Lease, restore: Option<Before>) needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands } fails { hyprhand.Problem } {
     let debt = d.debt()?
     let failure: Option<hyprhand.Problem> = .None
     if debt.buttons.len() > 0 && (try Hands.send(lease, .Up { held: .Buttons { codes: debt.buttons.clone() } })) is .Err(e) { failure = .Some(e) }
     if debt.keys.len() > 0 && (try Hands.send(lease, .Up { held: .Keys { codes: debt.keys.clone() } })) is .Err(e) { failure = .Some(e) }
+    if failure is .None {
+        if restore is .Some(before) { d.give_back(lease, before) }
+    }
     if debt.hover {
         match try d.resume_hover() {
             .Ok(_) => {}
@@ -123,12 +126,12 @@ pub fn Desk.with_real_input<R>(d: Desk, grip: Grip, action: |Lease| -> Result<R,
     }
     let lease = Lease { lock: move lock, nested: d.nested }
     defer { let_go(move lease) }
-    if (try d.settle_debt(lease)) is .Err(e) {
+    if (try d.settle_debt(lease, .None)) is .Err(e) {
         let left = d.debt()?
         if left.buttons.len() + left.keys.len() > 0 { fail hyprhand.problem("An earlier run left a button or key pressed and it cannot be released, so nothing was sent: $e") }
     }
     if (try d.pause_hover()) is .Err(e) {
-        let _ = try d.settle_debt(lease)
+        let _ = try d.settle_debt(lease, .None)
         fail e
     }
     let before: Option<Before> = if d.restores && !grip.stay { (try remember()).ok() } else { .None }
@@ -136,8 +139,7 @@ pub fn Desk.with_real_input<R>(d: Desk, grip: Grip, action: |Lease| -> Result<R,
         .Ok(_) => action(lease),
         .Err(e) => .Err(e.clone()),
     }
-    if before is .Some(b) { d.give_back(lease, b) }
-    let settled = try d.settle_debt(lease)
+    let settled = try d.settle_debt(lease, before)
     match outcome {
         .Err(e) => fail e,
         .Ok(value) => {

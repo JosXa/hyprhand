@@ -17,12 +17,16 @@ fn send_live(lines: Vec<CommandLine>, environment: Vec<str>) needs { std.sys.Pro
     }
 }
 
-pub fn focus_changes(mut received: std.bytes.Bytes) -> Vec<Option<str>> {
+fn focus_changes(mut received: std.bytes.Bytes) -> Vec<Option<str>> needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     let text = std.text.from_utf8_lossy(std.bytes.Bytes.view_of(received))
     let lines = std.text.split(text, "\n")
     let rest = lines[lines.len() - 1].clone()
     let changes: Vec<Option<str>> = []
     for i in 0..lines.len() - 1 {
+        if lines[i].starts_with("openlayer>>") {
+            hyprhand.hypr.assert_passive_layer(lines[i][11..lines[i].len()])?
+            continue
+        }
         if !lines[i].starts_with("activewindowv2>>") { continue }
         let address = std.text.replace(lines[i][16..lines[i].len()].clone(), "0x", "")
         changes.push(if address == "" { .None } else { .Some("0x$address") })
@@ -35,7 +39,7 @@ pub fn focus_changes(mut received: std.bytes.Bytes) -> Vec<Option<str>> {
 enum Focus { Kept, Left { to: Option<str> } }
 
 fn watch_focus(events: std.os.Fd, mut received: std.bytes.Bytes, window: str, patience: i64) -> Focus
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
     fails { hyprhand.Problem }
 {
     let deadline = std.sys.Clock.now().to_i64() + patience
@@ -43,7 +47,7 @@ fn watch_focus(events: std.os.Fd, mut received: std.bytes.Bytes, window: str, pa
     if !ready { return .Kept }
     let count = std.sys.Net.recv_upto(events, mut received, 65536) catch { e => fail hyprhand.problem("cannot watch the keyboard focus: $e") }
     if count == 0 { fail hyprhand.problem("Hyprland stopped reporting the keyboard focus") }
-    for change in focus_changes(mut received) {
+    for change in focus_changes(mut received)? {
         if (change ?? "") != window { return .Left(change.clone()) }
     }
     .Kept

@@ -21,9 +21,12 @@ pub fn parse_box(text: str) -> hyprhand.Box fails { hyprhand.Problem } {
     hyprhand.Box { x: sides[0], y: sides[1], w: sides[2], h: sides[3] }
 }
 
-pub fn output_scale(box: hyprhand.Box, monitors: Vec<hyprhand.hypr.Monitor>) -> f64 {
+pub fn output_scale(box: hyprhand.Box, monitors: Vec<hyprhand.hypr.Monitor>) -> f64
+    ensures { scale => scale > 0.0 }
+{
     let largest: Option<f64> = .None
     for m in monitors {
+        if m.scale <= 0.0 || !m.scale.is_finite() { continue }
         let right = m.x.to_f64() + m.width.to_f64() / m.scale
         let bottom = m.y.to_f64() + m.height.to_f64() / m.scale
         if box.x.to_f64() >= right || box.x + box.w <= m.x || box.y.to_f64() >= bottom || box.y + box.h <= m.y { continue }
@@ -55,7 +58,13 @@ pub fn choose_area(window: Option<hyprhand.hypr.Window>, part: Option<str>, moni
     fail hyprhand.problem("Capture would be ${width}x$height px; the limit is $MAX_SIDE px per side. $hint")
 }
 
-pub fn answer_to_window(answer: Edges, frame: Area, crop: Area) -> Area {
+pub fn answer_to_window(answer: Edges, frame: Area, crop: Area) -> Area
+    requires frame.w > 0.0 && frame.h > 0.0 && crop.w > 0.0 && crop.h > 0.0
+    ensures { r => answer.left > answer.right || r.w >= 0.0 }
+    ensures { r => answer.top > answer.bottom || r.h >= 0.0 }
+    ensures { r => answer.left != frame.x || r.x == crop.x }
+    ensures { r => answer.top != frame.y || r.y == crop.y }
+{
     let left = crop.x + (answer.left - frame.x) / frame.w * crop.w
     let top = crop.y + (answer.top - frame.y) / frame.h * crop.h
     let right = crop.x + (answer.right - frame.x) / frame.w * crop.w
@@ -63,7 +72,11 @@ pub fn answer_to_window(answer: Edges, frame: Area, crop: Area) -> Area {
     Area { x: left, y: top, w: right - left, h: bottom - top }
 }
 
-pub fn zoom_around(target: Area, width: f64, height: f64, factor: f64, minimum: f64) -> Area {
+pub fn zoom_around(target: Area, width: f64, height: f64, factor: f64, minimum: f64) -> Area
+    requires width > 0.0 && height > 0.0 && factor > 0.0 && minimum > 0.0
+    ensures { r => r.w > 0.0 && r.h > 0.0 && r.x >= 0.0 && r.y >= 0.0 }
+    ensures { r => r.x <= width - r.w && r.y <= height - r.h }
+{
     let w = width.min(minimum.max(target.w * factor))
     let h = height.min(minimum.max(target.h * factor))
     Area {

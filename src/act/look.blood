@@ -66,11 +66,12 @@ pub fn Me.observe(me: Me, look: Look) -> hyprhand.observation.Observation
     me.desk.settle_layout()
     let windows = hyprhand.hypr.list_windows(look.all || look.window is .Some(_))?
     let chosen: Option<hyprhand.hypr.Window> = if look.window is .Some(needle) { .Some(window_named(needle, windows)?) } else { .None }
+    let monitors = hyprhand.hypr.list_monitors()?
     let box: Option<hyprhand.Box> = if look.screenshot || look.annotated {
-        .Some(hyprhand.capture.choose_area(chosen, look.part, hyprhand.hypr.list_monitors()?)?)
+        .Some(hyprhand.capture.choose_area(chosen, look.part, monitors)?)
     } else { .None }
     let shown: Vec<hyprhand.hypr.Window> = if chosen is .Some(w) { [w.clone()] } else { windows.clone() }
-    let read = [hyprhand.a11y.Window { id: w.id.clone(), pid: w.pid, title: w.title.clone(), bounds: w.bounds, xwayland: w.xwayland } for w in shown if w.visible || chosen is .Some(_)]
+    let read = [hyprhand.a11y.Window { id: w.id.clone(), pid: w.pid, title: w.title.clone(), bounds: w.bounds, focused: w.focused, scale: hyprhand.capture.output_scale(w.bounds, monitors) } for w in shown if w.visible || chosen is .Some(_)]
     let tree = hyprhand.a11y.dump(read) catch { e => fail hyprhand.problem(hyprhand.a11y.unreachable(e)) }
     let elements = hyprhand.observation.numbered(tree.elements, look.interactive_only)
     let millis = std.sys.Clock.wall().ns / 1_000_000

@@ -280,7 +280,10 @@ fn Call.run(c: Call, name: str) -> Outcome needs { World } fails { hyprhand.Prob
         "drag" => {
             let button = hyprhand.input.parse_button(c.need("button"))?
             let from = c.me.aim(c.need("from"), c.given.text("in"))?
-            let to = c.me.aim(c.need("to"), c.given.text("in"))?
+            let to = match (c.given.text("in"), hyprhand.target.parse_reference(c.need("to"))?) {
+                (.None, .Point { x, y }) => hyprhand.target.at_point(x, y, .None, []),
+                _ => c.me.aim(c.need("to"), c.given.text("in"))?,
+            }
             .Data(c.me.drag(from, to, button, (c.given.number("duration") ?? 700.0).to_i64(), c.given.flag("stay"))?)
         },
         "type" => c.type_text()?,

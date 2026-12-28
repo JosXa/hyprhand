@@ -80,7 +80,7 @@ fn answer(request: str) -> str needs { Lab, std.sys.Fs } fails { hyprhand.Proble
         attempt(|mut r: Real| { r.follow = value })?
         return "ok"
     }
-    attempt(|mut r: Real| {})?
+    attempt(|mut r: Real| { if r.buttons.len() + r.keys.len() > 0 { r.tangled = true } })?
     "ok"
 }
 
@@ -110,7 +110,11 @@ fn handle(mut r: Real, stroke: Stroke) {
 
 layer Hands.Bench: Hands needs { Lab, std.sys.Fs } {
     fn move_to(lease: Lease, x: i64, y: i64) fails { hyprhand.Problem } {
-        attempt(|mut r: Real| { r.x = x; r.y = y })?
+        attempt(|mut r: Real| {
+            if r.follow == 1 { r.exposed = true }
+            r.x = x
+            r.y = y
+        })?
     }
     fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem } {
         if Lab.look().missing { fail hyprhand.never_ran("no ydotool") }

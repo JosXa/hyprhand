@@ -48,7 +48,7 @@ pub layer Desktop.Notes: Desktop {
     }
 }
 
-fn notes_window(title: str) -> Window { Window { id: "w1234", xwayland: false, pid: 77, title: title.clone(), bounds: hyprhand.Box { x: 1000, y: 40, w: 400, h: 300 } } }
+fn notes_window(title: str) -> Window { Window { id: "w1234", scale: 1.0, focused: true, pid: 77, title: title.clone(), bounds: hyprhand.Box { x: 1000, y: 40, w: 400, h: 300 } } }
 
 test "a window lists only what the user can see, in desktop coordinates" {
     provide { Desktop.Notes, std.sys.MemFs, std.sys.Clock.Test } {
@@ -88,6 +88,14 @@ test "a window is matched by title, then by size and focus" {
     assert match_top_level(window, [top("a", 90, true), top("b", 401, false)]) == .Some(1)
     assert match_top_level(window, [top("a", 90, true), top("b", 91, false)]) == .None
     assert match_top_level(window, [top("a", 90, false)]) == .Some(0)
+}
+
+test "same title needs a unique size or a matching focused window" {
+    let window = notes_window("Notes")
+    assert match_top_level(window, [top("notes", 800, true), top("notes", 400, false)]) == .Some(1)
+    assert match_top_level(window, [top("notes", 400, false), top("notes", 400, true)]) == .Some(1)
+    assert match_top_level(window, [top("notes", 400, false), top("notes", 400, false)]) == .None
+    assert match_top_level(Window { focused: false, ..window }, [top("notes", 400, false), top("notes", 400, true)]) == .None
 }
 
 test "long text is cut between characters" {
@@ -206,15 +214,26 @@ test "XWayland reports client pixels, with the window origin already in logical 
     let root = hyprhand.Box { x: 0, y: 0, w: 5120, h: 2160 }
     let window = hyprhand.Box { x: -300, y: 42, w: 3840, h: 1620 }
     let button = hyprhand.Box { x: 3780, y: 1590, w: 120, h: 60 }
-    let .Some(hit) = visible_bounds(window, root, button, true) else { assert false; return }
+    let .Some(hit) = visible_bounds(window, root, button) else { assert false; return }
     assert hit.center() == (2580, 1257)
     assert hit.w == 90 && hit.h == 45
-    assert visible_bounds(window, root, root, true) == .Some(window)
-    assert visible_bounds(window, root, hyprhand.Box { x: 5120, ..button }, true) is .None
-    assert visible_bounds(window, window, hyprhand.Box { x: 3839, y: 1619, ..button }, false) == .Some(hyprhand.Box { x: 3539, y: 1661, w: 1, h: 1 })
+    assert visible_bounds(window, root, root) == .Some(window)
+    assert visible_bounds(window, root, hyprhand.Box { x: 5120, ..button }) is .None
+    assert visible_bounds(window, window, hyprhand.Box { x: 3839, y: 1619, ..button }) == .Some(hyprhand.Box { x: 3539, y: 1661, w: 1, h: 1 })
     provide { Desktop.Notes, std.sys.MemFs, std.sys.Clock.Test } {
-        let small = Window { xwayland: true, bounds: hyprhand.Box { x: 100, y: 40, w: 200, h: 150 }, ..notes_window("Notes") }
+        let small = Window { scale: 2.0, bounds: hyprhand.Box { x: 100, y: 40, w: 200, h: 150 }, ..notes_window("Notes") }
         let tree = dump([small])?
         assert tree.elements[0].bounds == hyprhand.Box { x: 105, y: 45, w: 40, h: 12 }
     }
+}
+
+test "Ardia on Wayland reports physical pixels for the import dialog and its Passwords checkbox" {
+    let window = hyprhand.Box { x: 1828, y: 287, w: 640, h: 600 }
+    let root = hyprhand.Box { x: 0, y: 0, w: 853, h: 800 }
+    let check = hyprhand.Box { x: 298, y: 400, w: 121, h: 21 }
+    let dialog = Window { bounds: window, scale: 4.0 / 3.0, ..notes_window("Import") }
+    let physical = TopLevel { bounds: root, ..top("other", 853, false) }
+    assert match_top_level(dialog, [top("mail", 400, true), physical]) == .Some(1)
+    assert visible_bounds(window, root, check) == .Some(hyprhand.Box { x: 2052, y: 587, w: 90, h: 16 })
+    assert visible_bounds(window, window, check) == .Some(hyprhand.Box { x: 2126, y: 687, w: 121, h: 21 })
 }

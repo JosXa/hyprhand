@@ -1,0 +1,47 @@
+namespace hyprhand.cursors
+
+test "every buffer state preserves pending work and never overwrites a busy buffer" {
+    for n in 0u64..128u64 {
+        let before = Swap { stale: n & 1u64 != 0, waiting: n & 2u64 != 0, inked: n & 4u64 != 0, busy: [n & 8u64 != 0, n & 16u64 != 0] }
+        let visible = n & 32u64 != 0
+        let ink = n & 64u64 != 0
+        let after = before
+        let sent = after.begin(visible, ink)
+        let ready = before.stale && !(visible && before.waiting)
+        let needed = ink || before.inked
+        let available = !before.busy[0] || !before.busy[1]
+        assert (sent is .Some(_)) == (ready && needed && available)
+        if sent is .Some(k) {
+            assert k < 2 && !before.busy[k] && after.busy[k]
+            assert after.busy[1u64 - k] == before.busy[1u64 - k]
+            assert !after.stale && after.waiting && after.inked == ink
+        } else {
+            assert after.busy == before.busy && after.inked == before.inked && after.waiting == before.waiting
+            assert after.stale == (before.stale && !(ready && !needed))
+        }
+    }
+}
+
+test "hiding acknowledges a clean frame once and never confirms a timeout" {
+    let states: [Hold; 4] = [.Open, .Asked { since: 9 }, .Held { confirmed: true }, .Held { confirmed: false }]
+    let deadline = 9 + HIDE_PATIENCE
+    for before in states {
+        let request = before
+        let accepted = request.ask(15)
+        assert accepted == (before is .Open)
+        if accepted { assert request == Hold.Asked { since: 15 } } else { assert request == before }
+        for now in [deadline - 1, deadline, deadline + 1] {
+            for clean in [false, true] {
+                let after = before
+                let reply = after.settle(clean, now)
+                if (before is .Asked { .. }) && (clean || now >= deadline) {
+                    assert reply == .Some(clean)
+                    assert after == Hold.Held { confirmed: clean }
+                } else {
+                    assert reply is .None
+                    assert after == before
+                }
+            }
+        }
+    }
+}

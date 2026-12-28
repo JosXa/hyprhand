@@ -5,7 +5,7 @@ const LAYOUT_SETTLE: i64 = 450_000_000
 pub struct Grip { window: Option<hyprhand.hypr.Window>, stay: bool, keyboard: bool }
 
 @derive(Copy, Eq, Show)
-pub struct Hit { x: i64, y: i64, bounds: Option<hyprhand.Box> }
+pub struct Hit { x: i64, y: i64, bounds: Option<hyprhand.Box>, visible: bool }
 
 linear struct Spot { hit: Hit }
 
@@ -19,17 +19,18 @@ fn still_there(window: hyprhand.hypr.Window) -> hyprhand.hypr.Window needs { hyp
 }
 
 pub fn locate(target: hyprhand.target.Aim, visible: bool) -> Hit needs { hyprhand.hypr.Compositor, hyprhand.a11y.Desktop } fails { hyprhand.Problem } {
-    let hit = Hit { x: target.x, y: target.y, bounds: target.bounds }
+    let hit = Hit { x: target.x, y: target.y, bounds: target.bounds, visible: true }
     let .Some(window) = target.window else {
         if target.element is .Some(_) { fail hyprhand.no_window("The window of this element is gone, so nothing was sent; run observe again") }
         return hit
     }
     let now = still_there(window)?
     if visible && !now.visible { fail hyprhand.problem("The window ${window.id} is hidden; run observe again") }
+    hit.visible = now.visible
     if target.element is .Some(element) {
         let box = hyprhand.a11y.whereabouts(element.handle(), now) catch { e => fail hyprhand.problem(e.message()) }
         let (x, y) = box.center()
-        return Hit { x: x, y: y, bounds: .Some(box) }
+        return Hit { x: x, y: y, bounds: .Some(box), ..hit }
     }
     if now.bounds != window.bounds { fail hyprhand.problem("The window ${window.id} moved, so nothing was sent; run observe again") }
     hit
@@ -45,10 +46,12 @@ fn Lease.confirm(lease: Lease, target: hyprhand.target.Aim, hit: Hit) -> Spot
     ensures { s => s.hit.x == hit.x && s.hit.y == hit.y }
 {
     let now = locate(target, true)?
-    if hit.x != now.x || hit.y != now.y { fail hyprhand.problem("The target moved under the pointer; run observe again") }
+    if now.bounds is .Some(b) {
+        if !b.contains(hit.x, hit.y) { fail hyprhand.problem("The target moved under the pointer; run observe again") }
+    }
     hyprhand.hypr.assert_focus_available()?
-    verify_position(now.x, now.y)?
-    Spot { hit: now }
+    verify_position(hit.x, hit.y)?
+    Spot { hit: Hit { bounds: now.bounds, ..hit } }
 }
 
 pub fn focus_problem(focused: Option<str>) -> hyprhand.Problem needs { hyprhand.hypr.Compositor } {
@@ -101,6 +104,7 @@ pub fn Lease.move_to(lease: Lease, target: hyprhand.target.Aim) -> Hit
     needs { hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop } fails { hyprhand.Problem }
 {
     let hit = locate(target, true)?
+    hyprhand.hypr.assert_focus_available()?
     Hands.move_to(lease, hit.x, hit.y)?
     verify_position(hit.x, hit.y)?
     hit
@@ -142,14 +146,14 @@ pub fn Path.at(path: Path, gone: i64) -> (i64, i64)
     (x.round().to_i64(), y.round().to_i64())
 }
 
-fn follow(lease: Lease, path: Path) needs { std.sys.Clock, Hands, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+fn follow(lease: Lease, path: Path) needs { std.sys.Clock, Hands } fails { hyprhand.Problem } {
     let began = std.sys.Clock.now().to_i64()
     loop {
         pause(8)
         let gone = std.sys.Clock.now().to_i64() - began
         let (x, y) = path.at(gone)
         Hands.move_to(lease, x, y)?
-        if gone >= path.length() { return verify_position(x, y)? }
+        if gone >= path.length() { return }
     }
 }
 
@@ -166,11 +170,18 @@ pub fn Lease.drag(lease: Lease, from: hyprhand.target.Aim, to: hyprhand.target.A
     lease.holding(.Buttons { codes: [button.code()] }) {
         pause(80)
         on_pressed(hit, end)
-        let followed = try follow(lease, path)
-        pause(80)
-        followed
+        try finish_drag(lease, path)
     }?
     (hit, end)
+}
+
+fn finish_drag(lease: Lease, path: Path) needs { std.sys.Clock, Hands, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    follow(lease, path)?
+    pause(80)
+    let (x, y) = hyprhand.hypr.pointer()?
+    if x != path.to_x || y != path.to_y {
+        fail hyprhand.problem("Drag ended at $x,$y instead of ${path.to_x},${path.to_y}. Check the drop before retrying.")
+    }
 }
 
 pub fn Lease.scroll(lease: Lease, target: hyprhand.target.Aim, notch: Notch, amount: u64) -> Hit

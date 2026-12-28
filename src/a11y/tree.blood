@@ -76,7 +76,7 @@ pub fn States.names(s: States) -> Vec<str> {
     names
 }
 
-pub struct Window { id: str, pid: u64, title: str, bounds: hyprhand.Box, xwayland: bool }
+pub struct Window { id: str, pid: u64, title: str, bounds: hyprhand.Box, scale: f64, focused: bool }
 
 @derive(std.Json)
 pub struct Element {
@@ -149,19 +149,28 @@ fn top_levels(app: Node, pid: u64) -> Vec<TopLevel> needs { Desktop } {
 
 fn distance(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
 
-pub fn match_top_level(window: Window, candidates: Vec<TopLevel>) -> Option<u64> {
-    if candidates.len() == 0 { return .None }
+fn matches_size(window: Window, bounds: hyprhand.Box) -> bool {
+    if distance(bounds.w, window.bounds.w) <= 2 && distance(bounds.h, window.bounds.h) <= 2 { return true }
+    distance(bounds.w, (window.bounds.w.to_f64() * window.scale).round().to_i64()) <= 2
+        && distance(bounds.h, (window.bounds.h.to_f64() * window.scale).round().to_i64()) <= 2
+}
+
+fn titled(window: Window, candidates: Vec<TopLevel>) -> Vec<u64> {
     let title = std.text.lower(window.title.trim())
-    for i in 0..candidates.len() { if title != "" && candidates[i].title == title { return .Some(i) } }
+    [i for i in 0..candidates.len() if title != "" && candidates[i].title == title]
+}
+
+pub fn match_top_level(window: Window, candidates: Vec<TopLevel>) -> Option<u64> {
     if candidates.len() == 1 { return .Some(0) }
-    let sized: Option<u64> = .None
-    for i in 0..candidates.len() {
-        let bounds = candidates[i].bounds
-        if distance(bounds.w, window.bounds.w) > 2 || distance(bounds.h, window.bounds.h) > 2 { continue }
-        if candidates[i].active { return .Some(i) }
-        if sized is .None { sized = .Some(i) }
+    let same = titled(window, candidates)
+    if same.len() == 1 { return .Some(same[0]) }
+    let sized = [i for i in 0..candidates.len() if (same.len() == 0 || same.contains(i)) && matches_size(window, candidates[i].bounds)]
+    if sized.len() == 1 { return .Some(sized[0]) }
+    if window.focused {
+        let active = [i for i in sized if candidates[i].active]
+        if active.len() == 1 { return .Some(active[0]) }
     }
-    sized
+    .None
 }
 
 fn logical_edge(value: i64, root: i64, side: i64) -> i64
@@ -173,20 +182,19 @@ fn logical_edge(value: i64, root: i64, side: i64) -> i64
     (std.num.max(0, std.num.min(value, root)).to_f64() * side.to_f64() / root.to_f64()).round().to_i64()
 }
 
-fn visible_bounds(window: hyprhand.Box, root: hyprhand.Box, inside: hyprhand.Box, xwayland: bool) -> Option<hyprhand.Box> {
+fn visible_bounds(window: hyprhand.Box, root: hyprhand.Box, inside: hyprhand.Box) -> Option<hyprhand.Box> {
     if inside.w <= 0 || inside.h <= 0 || root.w <= 1 || root.h <= 1 || window.w <= 1 || window.h <= 1 { return .None }
-    let source = if xwayland { root } else { window }
-    let left = logical_edge(inside.x, source.w, window.w)
-    let top = logical_edge(inside.y, source.h, window.h)
-    let right = logical_edge(inside.x + inside.w, source.w, window.w)
-    let bottom = logical_edge(inside.y + inside.h, source.h, window.h)
+    let left = logical_edge(inside.x, root.w, window.w)
+    let top = logical_edge(inside.y, root.h, window.h)
+    let right = logical_edge(inside.x + inside.w, root.w, window.w)
+    let bottom = logical_edge(inside.y + inside.h, root.h, window.h)
     if right <= left || bottom <= top { return .None }
     .Some(hyprhand.Box { x: window.x + left, y: window.y + top, w: right - left, h: bottom - top })
 }
 
 fn describe(node: Node, path: Vec<u64>, window: Window, pid: u64, root: hyprhand.Box, states: States, role: str) -> Option<Element> needs { Desktop } {
     let .Some(inside) = node.extents() else { return .None }
-    let .Some(bounds) = visible_bounds(window.bounds, root, inside, window.xwayland) else { return .None }
+    let .Some(bounds) = visible_bounds(window.bounds, root, inside) else { return .None }
     let name = node.text_property("Name")
     let described = node.text_property("Description")
     let actions: Vec<str> = []
@@ -284,8 +292,7 @@ fn kinship(window: Window, windows: Vec<Window>, app: u64, known: Vec<hyprhand.p
 }
 
 fn only_titled(window: Window, candidates: Vec<TopLevel>) -> Option<u64> {
-    let title = std.text.lower(window.title.trim())
-    let same = [i for i in 0..candidates.len() if title != "" && candidates[i].title == title]
+    let same = titled(window, candidates)
     if same.len() == 1 { .Some(same[0]) } else { .None }
 }
 

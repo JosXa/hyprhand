@@ -17,3 +17,12 @@ test "the newest Hyprland that does not run inside another is the user's desktop
     assert chosen([host, nested, relogin]) == "relogin"
     assert chosen([]) == "none"
 }
+
+test "an explicit session never falls back to the desktop when the nested compositor exits" {
+    let host = instance("host", 100, 1)
+    let nested = Instance { display: "wayland-2", ..instance("nested", 300, 3) }
+    let known: Vec<hyprhand.process.Process> = [process(300, 100), process(100, 1)]
+    assert select_instance(.Some("nested"), [host.clone(), nested.clone()], known)?.display == "wayland-2"
+    assert (try select_instance(.Some("nested"), [host.clone()], known)) is .Err(_)
+    assert select_instance(.None, [host, nested], known)?.signature == "host"
+}

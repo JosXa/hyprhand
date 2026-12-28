@@ -68,24 +68,24 @@ pub fn host_instance(instances: Vec<Instance>, known: Vec<hyprhand.process.Proce
     newest
 }
 
+fn select_instance(signature: Option<str>, instances: Vec<Instance>, known: Vec<hyprhand.process.Process>) -> Instance fails { hyprhand.Problem } {
+    if signature is .Some(wanted) {
+        for i in instances { if i.signature == wanted { return i.clone() } }
+        fail hyprhand.problem("The selected Hyprland session $wanted is no longer running")
+    }
+    let .Some(host) = host_instance(instances, known) else { fail hyprhand.problem("No running Hyprland session was found") }
+    host
+}
+
 pub fn open_session() -> Session needs { std.sys.Env, std.sys.Fs } fails { hyprhand.Problem } {
     let uid = current_uid()
     let runtime = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/run/user/$uid"
     let instances = list_instances(runtime)
     let known = hyprhand.process.read_ancestry([i.pid for i in instances])
-    let host = host_instance(instances, known)
-    let signature = std.sys.Env.var_non_empty("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
-    if signature == "" || !exists("$runtime/hypr/$signature/.socket.sock") {
-        let .Some(h) = host else { fail hyprhand.problem("No running Hyprland session was found in $runtime/hypr") }
-        signature = h.signature.clone()
-    }
-    let nested = false
-    let display = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? ""
-    for i in instances {
-        if i.signature != signature { continue }
-        nested = runs_inside_another(i.pid, instances, known)
-        display = i.display.clone()
-    }
+    let selected = select_instance(std.sys.Env.var_non_empty("HYPRLAND_INSTANCE_SIGNATURE"), instances, known)?
+    let signature = selected.signature.clone()
+    let display = selected.display.clone()
+    let nested = runs_inside_another(selected.pid, instances, known)
     let bus = std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=$runtime/bus"
     let settings: Vec<(str, str)> = [
         ("XDG_RUNTIME_DIR", runtime.clone()), ("HYPRLAND_INSTANCE_SIGNATURE", signature.clone()), ("WAYLAND_DISPLAY", display.clone()), ("DBUS_SESSION_BUS_ADDRESS", bus.clone()),

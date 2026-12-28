@@ -101,6 +101,13 @@ pub fn assert_focus_available() needs { Compositor } fails { hyprhand.Problem } 
     if layer.len() > 0 { fail hyprhand.problem("The $layer layer holds exclusive keyboard focus. Try again after it closes.") }
 }
 
+pub fn assert_passive_layer(name: str) needs { Compositor } fails { hyprhand.Problem } {
+    let interactive = Compositor.ask("/repl local names = {}; for _, l in ipairs(hl.get_layers()) do if l.mapped and l.keyboard_interactivity ~= 0 then table.insert(names, l.namespace) end end return table.concat(names, '\\n')")?
+    if std.text.split(interactive.trim(), "\n").contains(name) {
+        fail hyprhand.problem("The $name layer opened while typing and can take keyboard focus. Check the text before retrying.")
+    }
+}
+
 pub fn focus(address: str) needs { Compositor } fails { hyprhand.Problem } {
     assert_focus_available()?
     dispatch("hl.dsp.focus({ window = ${quoted("address:$address")} })")?

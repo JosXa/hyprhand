@@ -22,10 +22,30 @@ test "physical keys use the kernel's key codes" {
 }
 
 test "focus events are read even when they arrive in pieces" {
-    let received = std.bytes.Bytes.new()
-    received.push_str("workspace>>2\nactivewindow>>kitty,shell\nactivewindowv2>>55d0a1\nactivewin")
-    assert focus_changes(mut received) == [.Some("0x55d0a1")]
-    received.push_str("dowv2>>\n")
-    assert focus_changes(mut received) == [.None]
-    assert focus_changes(mut received).len() == 0
+    provide { hyprhand.hypr.Compositor.Layers } {
+        let received = std.bytes.Bytes.new()
+        received.push_str("workspace>>2\nactivewindow>>kitty,shell\nactivewindowv2>>55d0a1\nactivewin")
+        assert focus_changes(mut received)? == [.Some("0x55d0a1")]
+        received.push_str("dowv2>>\n")
+        assert focus_changes(mut received)? == [.None]
+        assert focus_changes(mut received)?.len() == 0
+    }
+}
+
+layer hyprhand.hypr.Compositor.Layers: hyprhand.hypr.Compositor {
+    fn ask(request: str) -> str fails { hyprhand.Problem } {
+        if !request.starts_with("/repl") { fail hyprhand.problem("unexpected request") }
+        "menu\nlauncher"
+    }
+}
+
+test "typing stops on a keyboard layer even when the active window stays the same" {
+    provide { hyprhand.hypr.Compositor.Layers } {
+        let received = std.bytes.Bytes.new()
+        received.push_str("openlayer>>hyprhand\nopenlayer>>notification\nopenlayer>>laun")
+        assert focus_changes(mut received)?.len() == 0
+        received.push_str("cher\n")
+        let .Err(e) = try focus_changes(mut received) else { assert false; return }
+        assert e.why.contains("launcher")
+    }
 }

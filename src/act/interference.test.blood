@@ -1,0 +1,144 @@
+namespace hyprhand.act
+
+@derive(Copy, Eq)
+enum Change { Gone, Reused, Moved, Hover, Clamped, Grab, Focus }
+
+layer hyprhand.hypr.Compositor.Changed(change: Change): hyprhand.hypr.Compositor needs { std.sys.Fs } {
+    fn ask(request: str) -> str fails { hyprhand.Problem } {
+        if change == .Focus && request == "j/activewindow" { return "{\"address\":\"0x00bb\"}" }
+        if std.sys.Fs.exists("/pointer") catch { e => fail hyprhand.problem("cannot read test pointer: $e") } {
+            if request == "j/clients" {
+                match change {
+                    .Gone => return "[]",
+                    .Reused => return std.text.replace(notes_client(0), "\"pid\": 77", "\"pid\": 98"),
+                    .Moved => return notes_client(400),
+                    .Hover => return notes_client(2),
+                    _ => {},
+                }
+            }
+            if change == .Grab && request.starts_with("/repl") { return "launcher" }
+            if change == .Clamped && request == "j/cursorpos" { return "{\"x\":109,\"y\":65}" }
+        }
+        desktop_answer(request)
+    }
+}
+
+layer hyprhand.cursors.Cursors.Witness: hyprhand.cursors.Cursors needs { std.sys.Fs } {
+    fn show(message: hyprhand.cursors.Message) {
+        if message.to is .Some(point) { log("${message.op} ${point[0].to_i64()},${point[1].to_i64()}") }
+    }
+    fn begin(message: hyprhand.cursors.Message) { log("begin") }
+}
+
+test "after pointer motion a closed, replaced or displaced target, clamping or a focus grab prevents the press" {
+    for change in [Change.Gone, .Reused, .Moved, .Clamped, .Grab] {
+        for operation in ["click", "double", "scroll", "drag", "point"] {
+            provide {
+                std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Changed(change),
+                hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Witness, hyprhand.a11y.Desktop.Notes
+            } {
+                std.sys.Fs.make_dir_all("/run")?
+                let me = someone()
+                let target = aim("entry", "Body", [0, 3])
+                let end = hyprhand.target.at_point(20.0, 30.0, .None, [])
+                let result = match operation {
+                    "drag" => try me.drag(target, end, .Left, 16, true),
+                    "scroll" => try me.scroll(.Some(target.clone()), "down", 3),
+                    "point" => try me.click(hyprhand.target.at_point(110.0, 65.0, .None, hyprhand.hypr.list_windows(true)?), plain()),
+                    _ => try me.click(target, Press { physical: true, double: operation == "double", ..plain() }),
+                }
+                assert std.sys.Fs.exists("/pointer")?
+                assert result is .Err(_)
+                assert logged() == ""
+            }
+        }
+    }
+}
+
+test "when hover shifts a control under the pointer the marker stays at the delivered point" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Changed(.Hover),
+        hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Witness, hyprhand.a11y.Desktop.Notes
+    } {
+        std.sys.Fs.make_dir_all("/run")?
+        let _ = someone().click(aim("entry", "Body", [0, 3]), Press { physical: true, ..plain() })?
+        assert logged() == "pointer;click 110,65;"
+        assert hyprhand.hypr.pointer()? == (110, 65)
+    }
+}
+
+test "losing focus before the chord blocks real and virtual keys including submit" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Changed(.Focus), hyprhand.input.Hands.Diary,
+        hyprhand.cursors.Cursors.Off, hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        for physical in [false, true] {
+            silence("")
+            let target = aim("entry", "Body", [0, 3])
+            let refused = try someone().press(.Some(target), ["Return"], false, physical, .None)
+            assert delivery(refused).contains("Keyboard focus")
+            assert logged() == ""
+        }
+        let (why, sent) = typed(Typing { append: false, submit: true, keyboard: false, stay: false }, "")
+        assert why.contains("Keyboard focus")
+        assert sent == "focus;"
+    }
+}
+
+test "hidden windows do not put cursor or key markers on the current workspace" {
+    let hidden = std.text.replace(notes_client(0), "\"name\": \"1\"", "\"name\": \"2\"")
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, hyprhand.hypr.Compositor.Shifting(hidden),
+        hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Witness, hyprhand.a11y.Desktop.Notes
+    } {
+        std.sys.Fs.make_dir_all("/run")?
+        let me = someone()
+        let target = me.aim("w00aa", .None)?
+        let _ = me.move_to(target, false, .None)?
+        let _ = me.press(.Some(target), ["Return"], true, false, .None)?
+        assert logged() == "keys;"
+    }
+}
+
+layer hyprhand.hypr.Compositor.ImportDialog: hyprhand.hypr.Compositor needs { std.sys.Fs } {
+    fn ask(request: str) -> str fails { hyprhand.Problem } {
+        match request {
+            "j/clients" => "[{\"address\":\"0x00aa\",\"mapped\":true,\"at\":[1828,287],\"size\":[640,600],\"title\":\"Import\",\"pid\":77,\"workspace\":{\"name\":\"1\"}}]",
+            "j/monitors" => "[{\"width\":5120,\"height\":2160,\"scale\":1.3333334,\"activeWorkspace\":{\"name\":\"1\"}}]",
+            _ => desktop_answer(request),
+        }
+    }
+}
+
+layer hyprhand.a11y.Desktop.ImportDialog: hyprhand.a11y.Desktop needs { hyprhand.a11y.Desktop } {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        if path == "/app" && member == "Get" && args[1].as_str() == .Some("ChildCount") { return [.Variant { inner: [.I32(2)] }] }
+        if path == "/app" && member == "GetChildAtIndex" && args[0].as_i64() == .Some(1) { return [.Fields { items: [.Str(":1.5"), .Path("/other")] }] }
+        if path == "/window" && member == "GetExtents" { return [.Fields { items: [.I32(0), .I32(0), .I32(853), .I32(800)] }] }
+        if path == "/save" && member == "GetExtents" { return [.Fields { items: [.I32(298), .I32(400), .I32(121), .I32(21)] }] }
+        if path == "/save" && member == "Get" && args[1].as_str() == .Some("Name") { return [.Variant { inner: [.Str("Passwords")] }] }
+        hyprhand.a11y.Desktop.call(peer, path, interface, member, args)?
+    }
+}
+
+test "observe, both click modes and the marker agree on Ardia's Passwords control at fractional scale" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, hyprhand.capture.Camera.Grim([]),
+        hyprhand.hypr.Compositor.ImportDialog, hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.ImportDialog,
+        hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Witness
+    } {
+        std.sys.Fs.make_dir_all("/run")?
+        let me = someone()
+        let observation = me.observe(Look { publish: true, ..a_glance() })?
+        assert observation.elements.len() > 0
+        let box = observation.elements[0]
+        assert box.name == "Passwords"
+        assert box.bounds == hyprhand.Box { x: 2052, y: 587, w: 90, h: 16 }
+        let target = me.aim(box.id, .None)?
+        assert (target.x, target.y) == (2097, 595)
+        assert delivery(try me.click(target, plain())) == "accessibility"
+        assert delivery(try me.click(target, Press { physical: true, ..plain() })) == "pointer"
+        assert hyprhand.hypr.pointer()? == (2097, 595)
+        assert logged() == "click 2097,595;pointer;click 2097,595;"
+    }
+}

@@ -34,7 +34,7 @@ pub fn whereabouts(target: Target, window: hyprhand.hypr.Window) -> hyprhand.Box
     if pair.node.states().hidden() { fail .Stale }
     let .Some(inside) = pair.node.extents() else { fail .Stale }
     let .Some(root) = pair.top.extents() else { fail .Stale }
-    let .Some(bounds) = visible_bounds(window.bounds, root, inside, window.xwayland) else { fail .Stale }
+    let .Some(bounds) = visible_bounds(window.bounds, root, inside) else { fail .Stale }
     bounds
 }
 
