@@ -1,0 +1,73 @@
+namespace hyprhand.pilot
+
+fn parent_becomes(pid: u64) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("/proc/self") catch { _ => {} }
+    std.sys.write_text("/proc/self/stat", "5 (hyprhand) S $pid 0") catch { _ => {} }
+}
+
+fn count_listing() needs { std.sys.Fs } {
+    let listed = "${std.sys.Fs.read_text("/listed") catch { _ => "" }}x"
+    std.sys.write_text("/listed", listed) catch { _ => {} }
+    let last = std.sys.Fs.read_text("/caller-leaves-at") catch { _ => return }
+    if listed.len() >= last.len() { parent_becomes(1) }
+}
+
+layer hyprhand.hypr.Compositor.Watched: hyprhand.hypr.Compositor needs { std.sys.Fs } {
+    fn ask(request: str) -> str fails { hyprhand.Problem } {
+        if request == "j/clients" { count_listing() }
+        hyprhand.act.desktop_answer(request)
+    }
+}
+
+layer hyprhand.capture.Camera.Broken: hyprhand.capture.Camera {
+    fn grab(box: hyprhand.Box) -> Vec<u8> fails { hyprhand.Problem } { fail hyprhand.problem("no picture") }
+}
+
+fn pilot_run() -> std.json.Value needs { Cockpit, http.ClientStubCtrl, std.sys.Env.TestControl } fails { hyprhand.Problem } {
+    std.sys.Env.Test.set("TYPESAFE_API_KEY", "k")
+    std.sys.Env.Test.set("TYPESAFE_API_URL", "https://jev.test/v1")
+    std.sys.Fs.make_dir_all("/run") catch { _ => {} }
+    parent_becomes(42)
+    http.ClientStubCtrl.on_post("/v1", 200, "{\"answers\": {\"satisfied\": {\"noul\": 0.0}, \"kind\": ${picked("click_item", 0.95)}, \"item\": ${picked("e2", 0.95)}}, \"usage\": {}}")
+    drive(hyprhand.act.Me { caller: .Some(42), ..hyprhand.act.someone() }, plan("Open the body", [], 1), .None)?
+}
+
+test "the autopilot clicks what the model picked" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Process.Test, http.Client.Stub(.empty()),
+        hyprhand.hypr.Compositor.Watched, hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off, hyprhand.capture.Camera.Broken,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        assert hyprhand.hypr.text_of(pilot_run()?, "status") == "step_limit"
+        assert http.ClientStubCtrl.request_count() == 1
+        assert hyprhand.act.logged() == "pointer;"
+    }
+}
+
+test "the autopilot drops its next action when the caller leaves while it reads and asks" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Process.Test, http.Client.Stub(.empty()),
+        hyprhand.hypr.Compositor.Watched, hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off, hyprhand.capture.Camera.Broken,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        std.sys.write_text("/caller-leaves-at", "xx")?
+        let report = pilot_run()?
+        assert hyprhand.hypr.text_of(report, "status") == "error"
+        assert hyprhand.hypr.text_of(report, "reason").contains("is gone, so it stopped")
+        assert http.ClientStubCtrl.request_count() == 1
+        assert hyprhand.act.logged() == ""
+    }
+}
+
+test "waiting ends without a question once the caller is gone" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Process.Test, http.Client.Stub(.empty()),
+        hyprhand.hypr.Compositor.Watched, hyprhand.input.Hands.Diary, hyprhand.cursors.Cursors.Off, hyprhand.capture.Camera.Broken,
+        hyprhand.a11y.Desktop.Notes, hyprhand.a11y.Desktop.Moody
+    } {
+        parent_becomes(1)
+        let why = match try wait_for(hyprhand.act.Me { caller: .Some(42), ..hyprhand.act.someone() }, "saved", .None, 5000, 1000) { .Ok(_) => "", .Err(e) => e.why.clone() }
+        assert why.contains("is gone, so it stopped")
+        assert std.sys.Fs.exists("/listed")? == false
+    }
+}

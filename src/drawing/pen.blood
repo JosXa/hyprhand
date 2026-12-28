@@ -1,0 +1,44 @@
+namespace hyprhand.drawing
+
+pub struct Pen { path: svg.PathBuf, outline: svg.PathBuf, strokes: svg.StrokeScratch }
+
+pub struct Brush { canvas: svg.Canvas, raster: svg.RasterScratch, tf: svg.Transform }
+
+pub fn pen() -> Pen { Pen { path: svg.path_buf_new(64), outline: svg.path_buf_new(256), strokes: svg.stroke_scratch_new() } }
+
+pub fn brush(width: u64, height: u64, tf: svg.Transform) -> Brush fails { svg.Error } {
+    Brush { canvas: svg.canvas_try_new(width, height)?, raster: svg.raster_scratch_new(width, height), tf: tf }
+}
+
+pub fn tint(color: u32, alpha: f64) -> u32 {
+    let a = alpha.clamp(0.0, 1.0)
+    let packed = (a * 255.0).round().to_u32() << 24
+    for shift in [0u32, 8, 16] {
+        packed = packed | ((((color >> shift) & 255).to_f64() * a).round().to_u32() << shift)
+    }
+    packed
+}
+
+pub fn Pen.fill(p: Pen, mut b: Brush, color: u32) {
+    svg.raster_fill_solid(mut b.canvas, p.path, b.tf, .NonZero, color, mut b.raster)
+}
+
+pub fn Pen.stroke(mut p: Pen, mut b: Brush, width: f64, color: u32) {
+    let style = svg.StrokeStyle { width: width, cap: .Butt, join: .Round, miter_limit: 4.0 }
+    svg.expand_stroke(p.path, style, 0.05, mut p.strokes, mut p.outline)
+    svg.raster_fill_solid(mut b.canvas, p.outline, b.tf, .NonZero, color, mut b.raster)
+}
+
+pub fn Pen.write(mut p: Pen, mut b: Brush, font: Font, size: f64, text: str, x: f64, y: f64, color: u32) -> f64 {
+    let at = x
+    let unit = size / font.units
+    p.path.clear()
+    for c in text.chars() {
+        let glyph = font.glyph(c.to_u64()) ?? 0
+        let place = svg.Transform { a: unit, b: 0.0, c: 0.0, d: -unit, e: at, f: y }
+        font.outline(glyph, place, 0, mut p.path) catch { _ => {} }
+        at += (font.advance(glyph) ?? 0.0) * size
+    }
+    p.fill(mut b, color)
+    at
+}

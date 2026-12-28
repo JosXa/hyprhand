@@ -1,0 +1,220 @@
+namespace hyprhand.a11y
+
+fn child_path(path: str, index: i64) -> str {
+    match path {
+        "/org/a11y/atspi/accessible/root" => "/app",
+        "/app" => "/window",
+        "/window" => match index { 0 => "/save", 1 => "/hidden", 2 => "/outside", _ => "/field" },
+        _ => "/org/a11y/atspi/null",
+    }
+}
+
+fn state_bits(path: str) -> u32 { if path == "/hidden" { 1u32 << 8 } else { (1u32 << 25) | (1u32 << 30) | (1u32 << 8) } }
+
+fn rect_of(path: str) -> Vec<hyprhand.dbus.Value> {
+    match path {
+        "/window" => [.I32(0), .I32(0), .I32(400), .I32(300)],
+        "/outside" => [.I32(400), .I32(0), .I32(50), .I32(20)],
+        "/field" => [.I32(10), .I32(50), .I32(200), .I32(30)],
+        _ => [.I32(10), .I32(10), .I32(80), .I32(24)],
+    }
+}
+
+fn property_of(path: str, name: str) -> hyprhand.dbus.Value {
+    match name {
+        "ChildCount" => match path { "/window" => .I32(4), "/app" | "/org/a11y/atspi/accessible/root" => .I32(1), _ => .I32(0) },
+        "Name" => match path { "/window" => .Str("Notes"), "/save" => .Str(" Save "), "/field" => .Str("Body"), _ => .Str("other") },
+        "NActions" => if path == "/save" { .I32(2) } else { .I32(0) },
+        "CharacterCount" => .I32(5),
+        _ => .Str(""),
+    }
+}
+
+pub layer Desktop.Notes: Desktop {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        match member {
+            "GetConnectionUnixProcessID" => [.U32(77)],
+            "GetChildAtIndex" => [.Fields { items: [.Str(":1.5"), .Path(child_path(path, args[0].as_i64() ?? 0))] }],
+            "GetRole" => match path { "/save" => [.U32(43)], "/field" => [.U32(79)], _ => [.U32(39)] },
+            "GetInterfaces" => [.List { element: "s", items: [.Str("org.a11y.atspi.Component")] }],
+            "GetState" => [.List { element: "u", items: [.U32(state_bits(path)), .U32(0)] }],
+            "GetExtents" => [.Fields { items: rect_of(path) }],
+            "GetName" => if args[0].as_i64() == .Some(1) { [.Str("Press")] } else { [.Str("describe")] },
+            "DoAction" => [.Bool(args[0].as_i64() == .Some(1))],
+            "GetText" => [.Str("hello")],
+            "Get" => [.Variant { inner: [property_of(path, args[1].as_str() ?? "")] }],
+            _ => fail hyprhand.dbus.Error.TimedOut,
+        }
+    }
+}
+
+fn notes_window(title: str) -> Window { Window { id: "w1234", xwayland: false, pid: 77, title: title.clone(), bounds: hyprhand.Box { x: 1000, y: 40, w: 400, h: 300 } } }
+
+test "a window lists only what the user can see, in desktop coordinates" {
+    provide { Desktop.Notes, std.sys.MemFs, std.sys.Clock.Test } {
+        let tree = dump([notes_window("Notes")])?
+        assert tree.accessible_windows.len() == 1
+        assert tree.elements.len() == 2
+        assert tree.elements[0].name == "Save"
+        assert tree.elements[0].bounds == hyprhand.Box { x: 1010, y: 50, w: 80, h: 24 }
+        assert tree.elements[0].interactive
+        assert tree.elements[1].text == .Some("hello")
+        assert tree.elements[1].path == [0, 3]
+        assert !tree.truncated
+    }
+}
+
+test "acting presses the named button and refuses an element that changed" {
+    provide { Desktop.Notes } {
+        assert act(Target { pid: 77, path: [0, 0], role: "button", name: "Save" }, .None)? == "Press"
+        assert (act(Target { pid: 77, path: [0, 0], role: "button", name: "Delete" }, .None) catch { e => e.message() }) == "Element is stale; run observe again"
+        assert (act(Target { pid: 77, path: [0, 0], role: "button", name: "Save" }, .Some("open")) catch { e => e.message() }) == "No matching accessibility action (available: [describe, Press])"
+        assert (try focus(Target { pid: 77, path: [0, 3], role: "entry", name: "Body" })) is .Err(.Unsupported(_))
+    }
+}
+
+test "selecting a list item is not mistaken for opening it" {
+    assert choose_action(["select", "activate"], "list item", .None) == .Some(1)
+    assert choose_action(["select"], "list item", .None) == .None
+    assert choose_action(["select"], "combo box", .None) == .Some(0)
+}
+
+fn top(title: str, w: i64, active: bool) -> TopLevel { TopLevel { pid: 77, index: 0, node: root(), title: title.clone(), bounds: hyprhand.Box { x: 0, y: 0, w: w, h: 300 }, active: active } }
+
+test "a window is matched by title, then by size and focus" {
+    let window = notes_window(" Notes")
+    assert match_top_level(window, [top("mail", 400, true), top("notes", 90, false)]) == .Some(1)
+    assert match_top_level(window, [top("a", 401, false), top("b", 399, true)]) == .Some(1)
+    assert match_top_level(window, [top("a", 90, true), top("b", 401, false)]) == .Some(1)
+    assert match_top_level(window, [top("a", 90, true), top("b", 91, false)]) == .None
+    assert match_top_level(window, [top("a", 90, false)]) == .Some(0)
+}
+
+test "long text is cut between characters" {
+    assert clip("grüße", 3) == "grü"
+    assert clip("ab", 3) == "ab"
+}
+
+layer Desktop.Editor(length_answer: Option<bool>): Desktop {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        match member {
+            "GetConnectionUnixProcessID" => [.U32(77)],
+            "GetChildAtIndex" => [.Fields { items: [.Str(":1.5"), .Path("/field")] }],
+            "GetRole" => [.U32(79)],
+            "GetInterfaces" => [.List { element: "s", items: [.Str("org.a11y.atspi.EditableText")] }],
+            "InsertText" | "SetTextContents" => if length_answer is .Some(answer) { [.Bool(answer)] } else { fail hyprhand.dbus.Error.TimedOut },
+            "GetExtents" => [.Fields { items: [.I64(9223372036854775807), .I64(0), .I64(1), .I64(1)] }],
+            "GetText" => [.Str("done")],
+            "Get" => match args[1].as_str() ?? "" { "ChildCount" => [.I32(1)], "Name" => [.Str("Body")], "NActions" => [.I32(2147483647)], _ => [.I32(4)] },
+            _ => fail hyprhand.dbus.Error.TimedOut,
+        }
+    }
+}
+
+fn body() -> Target { Target { pid: 77, path: [0], role: "entry", name: "Body" } }
+
+fn write_text(text: str, append: bool) -> str needs { Desktop } {
+    match try set_text(body(), text, append) {
+        .Ok(_) => "written",
+        .Err(.Unsupported(_)) => "type it instead",
+        .Err(.Unclear(_)) => "unclear",
+        .Err(_) => "failed",
+    }
+}
+
+test "text is typed instead only when the application certainly did not take it" {
+    provide { Desktop.Editor(.Some(true)) } {
+        assert write_text("hello", false) == "written"
+        assert write_text("hello", true) == "written"
+        assert write_text("grüße", false) == "written"
+        assert write_text("grüße", true) == "type it instead"
+    }
+    provide { Desktop.Editor(.Some(false)) } { assert write_text("hello", true) == "type it instead" }
+    provide { Desktop.Editor(.None) } {
+        assert write_text("hello", true) == "unclear"
+        assert write_text("hello", false) == "unclear"
+    }
+}
+
+test "absurd answers from an application are ignored or bounded" {
+    provide { Desktop.Editor(.None) } {
+        assert root().extents() is .None
+        assert root().actions().len() == 64
+    }
+}
+
+test "only a silent application leaves the outcome open" {
+    assert failure(.Remote { name: "org.freedesktop.DBus.Error.UnknownMethod", message: "no" }) is .Refused(_)
+    assert failure(.Remote { name: "org.freedesktop.DBus.Error.NoReply", message: "gone" }) is .Unclear(_)
+    assert failure(.TimedOut) is .Unclear(_)
+    assert failure(.Closed) is .Unclear(_)
+}
+
+fn process(pid: u64, parent: u64, name: str) -> hyprhand.process.Process { hyprhand.process.Process { pid: pid, parent: parent, name: name.clone() } }
+
+test "an application belongs to its own window, a child process's parent or a Flatpak proxy" {
+    let window = notes_window("Notes")
+    let mail = Window { id: "w5678", pid: 90, ..notes_window("Mail") }
+    let known: Vec<hyprhand.process.Process> = [process(80, 77, "helper"), process(90, 77, "mail"), process(95, 1, "xdg-dbus-proxy"), process(96, 1, "other")]
+    let listed: Vec<Window> = [window.clone(), mail.clone()]
+    assert kinship(window, listed, 77, known) == .Some(.Own)
+    assert kinship(window, listed, 80, known) == .Some(.Child)
+    assert kinship(window, listed, 90, known) is .None
+    assert kinship(window, listed, 95, known) == .Some(.Proxy)
+    assert kinship(window, listed, 96, known) is .None
+    assert only_titled(window, [top("mail", 400, true), top("notes", 9, false)]) == .Some(1)
+    assert only_titled(window, [top("mail", 400, true)]) is .None
+    assert only_titled(window, [top("notes", 400, true), top("notes", 400, false)]) is .None
+}
+
+layer Desktop.Gone: Desktop {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } { fail hyprhand.dbus.Error.Closed }
+}
+
+layer Desktop.Dying(last: str): Desktop needs { std.sys.Fs, Desktop } {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        until_death(last, peer, path, interface, member, args)?
+    }
+}
+
+fn until_death(last: str, peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value>
+    needs { std.sys.Fs, Desktop }
+    fails { hyprhand.dbus.Error }
+{
+    if member == last { std.sys.write_text("/dead", "") catch { _ => {} } }
+    if std.sys.Fs.exists("/dead") catch { _ => true } { fail hyprhand.dbus.Error.Closed }
+    Desktop.call(peer, path, interface, member, args)?
+}
+
+test "a bus that dies midway is an error, not a short list, a stale element or a reason to click" {
+    let target = Target { pid: 77, path: [0, 3], role: "entry", name: "Body" }
+    provide { Desktop.Notes, std.sys.MemFs, std.sys.Clock.Test, Desktop.Dying("GetState") } { assert (try dump([notes_window("Notes")])) is .Err(_) }
+    provide { Desktop.Notes, std.sys.MemFs, Desktop.Dying("GetRole") } { assert (try act(target, .None)) is .Err(.Refused(_)) }
+    provide { Desktop.Notes, std.sys.MemFs, Desktop.Dying("GrabFocus") } { assert (try focus(target)) is .Err(.Refused(_)) }
+}
+
+test "a dead accessibility bus is an error, not an empty desktop or a stale element" {
+    provide { Desktop.Gone, std.sys.MemFs, std.sys.Clock.Test } {
+        assert (try dump([notes_window("Notes")])) is .Err(_)
+        let target = Target { pid: 77, path: [0, 3], role: "entry", name: "Body" }
+        assert (try act(target, .None)) is .Err(.Refused(_))
+        assert (try focus(target)) is .Err(.Refused(_))
+    }
+}
+
+test "XWayland reports client pixels, with the window origin already in logical coordinates" {
+    let root = hyprhand.Box { x: 0, y: 0, w: 5120, h: 2160 }
+    let window = hyprhand.Box { x: -300, y: 42, w: 3840, h: 1620 }
+    let button = hyprhand.Box { x: 3780, y: 1590, w: 120, h: 60 }
+    let .Some(hit) = visible_bounds(window, root, button, true) else { assert false; return }
+    assert hit.center() == (2580, 1257)
+    assert hit.w == 90 && hit.h == 45
+    assert visible_bounds(window, root, root, true) == .Some(window)
+    assert visible_bounds(window, root, hyprhand.Box { x: 5120, ..button }, true) is .None
+    assert visible_bounds(window, window, hyprhand.Box { x: 3839, y: 1619, ..button }, false) == .Some(hyprhand.Box { x: 3539, y: 1661, w: 1, h: 1 })
+    provide { Desktop.Notes, std.sys.MemFs, std.sys.Clock.Test } {
+        let small = Window { xwayland: true, bounds: hyprhand.Box { x: 100, y: 40, w: 200, h: 150 }, ..notes_window("Notes") }
+        let tree = dump([small])?
+        assert tree.elements[0].bounds == hyprhand.Box { x: 105, y: 45, w: 40, h: 12 }
+    }
+}

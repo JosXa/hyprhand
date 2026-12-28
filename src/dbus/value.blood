@@ -1,0 +1,269 @@
+namespace hyprhand.dbus
+
+pub struct Malformed {}
+
+pub enum Value {
+    Byte(u8)
+    Bool(bool)
+    I16(i16)
+    U16(u16)
+    I32(i32)
+    U32(u32)
+    I64(i64)
+    U64(u64)
+    F64(f64)
+    Str(str)
+    Path(str)
+    Signature(str)
+    List { element: str, items: Vec<Value> }
+    Fields { items: Vec<Value> }
+    Variant { inner: Vec<Value> }
+}
+
+pub fn Value.signature(v: Value) -> str {
+    match v {
+        .Byte(_) => "y",
+        .Bool(_) => "b",
+        .I16(_) => "n",
+        .U16(_) => "q",
+        .I32(_) => "i",
+        .U32(_) => "u",
+        .I64(_) => "x",
+        .U64(_) => "t",
+        .F64(_) => "d",
+        .Str(_) => "s",
+        .Path(_) => "o",
+        .Signature(_) => "g",
+        .List { element, .. } => "a$element",
+        .Fields { items } => "(${signature_of(items)})",
+        .Variant { .. } => "v",
+    }
+}
+
+pub fn signature_of(values: Vec<Value>) -> str {
+    let out = ""
+    for value in values { out.push(value.signature()) }
+    out
+}
+
+pub fn Value.as_str(v: Value) -> Option<str> {
+    match v {
+        .Str(s) | .Path(s) | .Signature(s) => .Some(s.clone()),
+        .Variant { inner } => if inner.get_view(0) is .Some(x) { x.as_str() } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn Value.as_i64(v: Value) -> Option<i64> {
+    match v {
+        .Byte(n) => .Some(n.to_i64()),
+        .I16(n) => .Some(n.to_i64()),
+        .U16(n) => .Some(n.to_i64()),
+        .I32(n) => .Some(n.to_i64()),
+        .U32(n) => .Some(n.to_i64()),
+        .I64(n) => .Some(n),
+        .U64(n) => .Some(n.to_i64()),
+        .Variant { inner } => if inner.get_view(0) is .Some(x) { x.as_i64() } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    match v {
+        .F64(n) => .Some(n),
+        .Variant { inner } => if inner.get_view(0) is .Some(x) { x.as_f64() } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b),
+        .Variant { inner } => if inner.get_view(0) is .Some(x) { x.as_bool() } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn Value.items(v: Value) -> Vec<Value> {
+    match v {
+        .List { items, .. } | .Fields { items } => items.clone(),
+        .Variant { inner } => if inner.get_view(0) is .Some(x) { x.items() } else { [] },
+        _ => [],
+    }
+}
+
+fn alignment(kind: u8) -> u64 {
+    match kind {
+        'n' | 'q' => 2,
+        'b' | 'i' | 'u' | 's' | 'o' | 'a' => 4,
+        'x' | 't' | 'd' | '(' | '{' => 8,
+        _ => 1,
+    }
+}
+
+pub fn pad(mut out: Vec<u8>, to: u64) {
+    while out.len() % to != 0 { out.push(0) }
+}
+
+fn put_uint(mut out: Vec<u8>, value: u64, width: u64) {
+    pad(mut out, width)
+    for i in 0..width { out.push((value >> (i * 8)).to_u8()) }
+}
+
+pub fn put_u32(mut out: Vec<u8>, value: u32) { put_uint(mut out, value.to_u64(), 4) }
+
+pub fn put_text(mut out: Vec<u8>, text: str) {
+    put_u32(mut out, text.len().to_u32())
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    out.push(0)
+}
+
+pub fn put_signature(mut out: Vec<u8>, text: str) {
+    out.push(text.len().to_u8())
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    out.push(0)
+}
+
+pub fn Value.put(v: Value, mut out: Vec<u8>) {
+    match v {
+        .Byte(n) => out.push(n),
+        .Bool(b) => put_u32(mut out, if b { 1 } else { 0 }),
+        .I16(n) => put_uint(mut out, n.to_u16().to_u64(), 2),
+        .U16(n) => put_uint(mut out, n.to_u64(), 2),
+        .I32(n) => put_u32(mut out, n.to_u32()),
+        .U32(n) => put_u32(mut out, n),
+        .I64(n) => put_uint(mut out, n.to_u64(), 8),
+        .U64(n) => put_uint(mut out, n, 8),
+        .F64(n) => put_uint(mut out, n.to_bits(), 8),
+        .Str(s) | .Path(s) => put_text(mut out, s),
+        .Signature(s) => put_signature(mut out, s),
+        .List { element, items } => {
+            put_u32(mut out, 0)
+            let length_at = out.len() - 4
+            pad(mut out, alignment(element.byte(0)))
+            let start = out.len()
+            for item in items { item.put(mut out) }
+            let length = out.len() - start
+            for i in 0..4 { out[length_at + i] = (length >> (i * 8)).to_u8() }
+        },
+        .Fields { items } => {
+            pad(mut out, 8)
+            for item in items { item.put(mut out) }
+        },
+        .Variant { inner } => {
+            put_signature(mut out, signature_of(inner))
+            for item in inner { item.put(mut out) }
+        },
+    }
+}
+
+pub struct Cursor {
+    pub at: u64 = 0
+}
+
+fn take(data: [u8], mut c: Cursor, count: u64) -> u64 fails { Malformed } {
+    if count > data.len() || c.at > data.len() - count { fail Malformed {} }
+    let start = c.at
+    c.at += count
+    start
+}
+
+pub fn align(data: [u8], mut c: Cursor, to: u64) fails { Malformed } {
+    let rest = c.at % to
+    if rest != 0 { let _ = take(data, mut c, to - rest)? }
+}
+
+fn read_uint(data: [u8], mut c: Cursor, width: u64) -> u64 fails { Malformed } {
+    align(data, mut c, width)?
+    let start = take(data, mut c, width)?
+    let value: u64 = 0
+    for i in 0..width { value |= data[start + i].to_u64() << (i * 8) }
+    value
+}
+
+pub fn read_u32(data: [u8], mut c: Cursor) -> u32 fails { Malformed } { read_uint(data, mut c, 4)?.to_u32() }
+
+fn read_chars(data: [u8], mut c: Cursor, length: u64) -> str fails { Malformed } {
+    let start = take(data, mut c, length)?
+    let _ = take(data, mut c, 1)?
+    std.text.from_utf8_lossy(data[start..start + length])
+}
+
+fn single_end(signature: [u8], from: u64) -> u64 fails { Malformed } {
+    if from >= signature.len() { fail Malformed {} }
+    let kind = signature[from]
+    if kind == 'a' { return single_end(signature, from + 1)? }
+    if kind != '(' && kind != '{' { return from + 1 }
+    let close: u8 = if kind == '(' { ')' } else { '}' }
+    let at = from + 1
+    while at < signature.len() && signature[at] != close { at = single_end(signature, at)? }
+    if at >= signature.len() || at == from + 1 { fail Malformed {} }
+    at + 1
+}
+
+const MAX_DEPTH: u64 = 64
+
+fn read_one(data: [u8], mut c: Cursor, signature: [u8], depth: u64) -> Value fails { Malformed } {
+    if depth > MAX_DEPTH || signature.len() == 0 { fail Malformed {} }
+    let kind = signature[0]
+    match kind {
+        'y' => .Byte(read_uint(data, mut c, 1)?.to_u8()),
+        'b' => .Bool(read_uint(data, mut c, 4)? != 0),
+        'n' => .I16(read_uint(data, mut c, 2)?.to_i16()),
+        'q' => .U16(read_uint(data, mut c, 2)?.to_u16()),
+        'i' => .I32(read_uint(data, mut c, 4)?.to_i32()),
+        'u' | 'h' => .U32(read_uint(data, mut c, 4)?.to_u32()),
+        'x' => .I64(read_uint(data, mut c, 8)?.to_i64()),
+        't' => .U64(read_uint(data, mut c, 8)?),
+        'd' => .F64(f64.from_bits(read_uint(data, mut c, 8)?)),
+        's' | 'o' => {
+            let length = read_uint(data, mut c, 4)?
+            let text = read_chars(data, mut c, length)?
+            if kind == 's' { Value.Str(text) } else { Value.Path(text) }
+        },
+        'g' => {
+            let length = read_uint(data, mut c, 1)?
+            .Signature(read_chars(data, mut c, length)?)
+        },
+        'v' => {
+            let length = read_uint(data, mut c, 1)?
+            let inner = read_chars(data, mut c, length)?
+            .Variant { inner: [read_one(data, mut c, inner, depth + 1)?] }
+        },
+        'a' => {
+            let element = signature[1..single_end(signature, 1)?]
+            let length = read_uint(data, mut c, 4)?
+            align(data, mut c, alignment(element[0]))?
+            let end = c.at + length
+            if end > data.len() { fail Malformed {} }
+            let items: Vec<Value> = []
+            while c.at < end { items.push(read_one(data, mut c, element, depth + 1)?) }
+            .List { element: std.text.from_utf8_lossy(element), items }
+        },
+        '(' | '{' => {
+            align(data, mut c, 8)?
+            let end = single_end(signature, 0)? - 1
+            let items: Vec<Value> = []
+            let at: u64 = 1
+            while at < end {
+                let next = single_end(signature, at)?
+                items.push(read_one(data, mut c, signature[at..next], depth + 1)?)
+                at = next
+            }
+            .Fields { items }
+        },
+        _ => fail Malformed {},
+    }
+}
+
+pub fn read_all(data: [u8], mut c: Cursor, signature: str) -> Vec<Value> fails { Malformed } {
+    let types: [u8] = signature
+    let out: Vec<Value> = []
+    let at: u64 = 0
+    while at < types.len() {
+        let next = single_end(types, at)?
+        out.push(read_one(data, mut c, types[at..next], 0)?)
+        at = next
+    }
+    out
+}

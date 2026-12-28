@@ -1,0 +1,60 @@
+namespace hyprhand.process
+
+pub struct Process { pid: u64, parent: u64, name: str }
+
+pub fn parse_stat(stat: str) -> Option<Process> {
+    let parts = std.text.split(stat, ")")
+    let tail = parts[parts.len() - 1]
+    let fields = std.text.split_whitespace(tail)
+    let (.Ok(open), true) = (try std.text.find(stat, "("), parts.len() > 1 && fields.len() > 1) else { return .None }
+    let pid = std.text.parse_i64(std.text.trim(stat[0..open])) ?? 0
+    let parent = std.text.parse_i64(fields[1]) ?? 0
+    if pid <= 0 || parent < 0 { return .None }
+    .Some(Process { pid: pid.to_u64(), parent: parent.to_u64(), name: stat[open + 1..stat.len() - tail.len() - 1].clone() })
+}
+
+fn myself() -> Option<Process> needs { std.sys.Fs } { parse_stat(std.sys.Fs.read_text("/proc/self/stat") catch { _ => return .None }) }
+
+pub fn parent() -> Option<u64> needs { std.sys.Fs } { if myself() is .Some(process) { .Some(process.parent) } else { .None } }
+
+pub fn own_pid() -> u64 needs { std.sys.Fs } { if myself() is .Some(process) { process.pid } else { 0 } }
+
+const REPLACED: str = " (deleted)"
+
+pub fn installed_path(running: str) -> str { if running.ends_with(REPLACED) { running[0..running.len() - REPLACED.len()].clone() } else { running.clone() } }
+
+pub fn own_program() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let running = std.sys.Process.self_path()?
+    if running.ends_with(REPLACED) { "/proc/self/exe" } else { running }
+}
+
+fn find(pid: u64, known: Vec<Process>) -> Option<Process> {
+    for p in known { if p.pid == pid { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn read_ancestry(pids: Vec<u64>) -> Vec<Process> needs { std.sys.Fs } {
+    let known: Vec<Process> = []
+    for start in pids {
+        let pid = start
+        while pid > 0 && find(pid, known) is .None {
+            let stat = std.sys.Fs.read_text("/proc/$pid/stat") catch { _ => break }
+            let .Some(process) = parse_stat(stat) else { break }
+            pid = process.parent
+            known.push(process)
+        }
+    }
+    known
+}
+
+pub fn descends_from(start: u64, ancestor: u64, known: Vec<Process>) -> bool {
+    let pid = start
+    for _ in 0..known.len() + 1 {
+        if pid == ancestor { return true }
+        let .Some(process) = find(pid, known) else { return false }
+        pid = process.parent
+    }
+    false
+}
+
+pub fn is_named(pid: u64, name: str, known: Vec<Process>) -> bool { if find(pid, known) is .Some(process) { process.name == name } else { false } }

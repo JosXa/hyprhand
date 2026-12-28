@@ -1,0 +1,38 @@
+namespace hyprhand.cursors
+
+@derive(Eq, Hash, Copy, Show)
+pub struct Swap {
+    stale: bool
+    waiting: bool
+    inked: bool
+    busy: [bool; 2]
+}
+
+pub fn swap() -> Swap { Swap { stale: false, waiting: false, inked: false, busy: [false, false] } }
+
+pub fn Swap.request(mut s: Swap) { s.stale = true }
+
+pub fn Swap.begin(mut s: Swap, visible: bool, ink: bool) -> Option<u64> {
+    if !s.stale || (visible && s.waiting) { return .None }
+    if !ink && !s.inked {
+        s.stale = false
+        return .None
+    }
+    let k = if !s.busy[0] { 0u64 } else if !s.busy[1] { 1u64 } else { return .None }
+    s.busy[k] = true
+    s.stale = false
+    s.waiting = true
+    s.inked = ink
+    .Some(k)
+}
+
+pub fn Swap.framed(mut s: Swap) { s.waiting = false }
+
+pub fn Swap.released(mut s: Swap, k: u64) { s.busy[k] = false }
+
+pub fn Swap.resized(mut s: Swap) {
+    s.busy = [false, false]
+    s.stale = true
+}
+
+pub fn Swap.is_settled(s: Swap) -> bool { !s.stale && !s.waiting }

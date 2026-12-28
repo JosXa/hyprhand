@@ -1,0 +1,148 @@
+namespace hyprhand.input
+
+const HOVER_FOCUS: i64 = 1
+const POINTER_ONLY: i64 = 2
+
+pub struct Desk { directory: str, signature: str, nested: bool, restores: bool }
+
+pub linear struct Lease { priv lock: std.sys.Fs.Lock, priv nested: bool }
+
+fn let_go(move lease: Lease) needs { std.sys.Fs } {
+    let Lease { lock, nested: _ } = move lease
+    std.sys.Fs.Lock.release(move lock)
+}
+
+pub service Hands {
+    fn move_to(lease: Lease, x: i64, y: i64) fails { hyprhand.Problem };
+    fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem };
+    fn type_text(lease: Lease, text: str, window: str) fails { hyprhand.Problem };
+}
+
+@derive(std.Json, Eq)
+struct Debt { hover: bool, buttons: Vec<u64>, keys: Vec<u64> }
+
+fn Desk.debt_path(d: Desk) -> str { "${d.directory}/input-${d.signature}.json" }
+
+fn Desk.debt(d: Desk) -> Debt needs { std.sys.Fs } fails { hyprhand.Problem } {
+    let path = d.debt_path()
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return Debt { hover: false, buttons: [], keys: [] } }
+            fail unreadable(path)
+        }
+        std.Malformed { .. } => fail unreadable(path),
+    }
+    std.json.decode<Debt>(text) catch { _ => fail unreadable(path) }
+}
+
+fn unreadable(path: str) -> hyprhand.Problem {
+    hyprhand.problem("Cannot read $path, which says what an earlier run left pressed, so nothing was sent. Check that no key or button is held down, then delete the file")
+}
+
+fn Desk.record(d: Desk, debt: Debt) needs { std.sys.Fs } fails { hyprhand.Problem } {
+    let path = d.debt_path()
+    if debt.hover || debt.buttons.len() > 0 || debt.keys.len() > 0 {
+        std.sys.Fs.write_atomic(path, std.json.encode(debt)) catch { e => fail hyprhand.problem("cannot note what input must undo: $e") }
+    } else {
+        std.sys.Fs.remove_tree(path) catch { e => fail hyprhand.problem("cannot clear the input note: $e") }
+    }
+}
+
+fn Debt.owe(mut debt: Debt, held: Held) {
+    match held {
+        .Buttons { codes } => { for c in codes { debt.buttons.push(c) } },
+        .Keys { codes } => { for c in codes { debt.keys.push(c) } },
+    }
+}
+
+fn Debt.pay(mut debt: Debt, held: Held) {
+    match held {
+        .Buttons { codes } => debt.buttons.retain({ c => !codes.contains(c) }),
+        .Keys { codes } => debt.keys.retain({ c => !codes.contains(c) }),
+    }
+}
+
+fn Desk.send_noted(d: Desk, lease: Lease, stroke: Stroke) needs { std.sys.Fs, Hands } fails { hyprhand.Problem } {
+    match stroke {
+        .Down { held } => {
+            let before = d.debt()?
+            let owed = before.clone()
+            owed.owe(held)
+            d.record(owed)?
+            if (try Hands.send(lease, stroke)) is .Err(e) {
+                if e.cause == .NeverRan { d.record(before)? }
+                fail e
+            }
+        }
+        .Up { held } => {
+            Hands.send(lease, stroke)?
+            let debt = d.debt()?
+            debt.pay(held)
+            d.record(debt)?
+        }
+        _ => Hands.send(lease, stroke)?,
+    }
+}
+
+pub layer Hands.Noted(desk: Desk): Hands needs { std.sys.Fs, Hands } {
+    fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem } { desk.send_noted(lease, stroke)? }
+    ..
+}
+
+fn Desk.settle_debt(d: Desk, lease: Lease) needs { std.sys.Fs, hyprhand.hypr.Compositor, Hands } fails { hyprhand.Problem } {
+    let debt = d.debt()?
+    let failure: Option<hyprhand.Problem> = .None
+    if debt.buttons.len() > 0 && (try Hands.send(lease, .Up { held: .Buttons { codes: debt.buttons.clone() } })) is .Err(e) { failure = .Some(e) }
+    if debt.keys.len() > 0 && (try Hands.send(lease, .Up { held: .Keys { codes: debt.keys.clone() } })) is .Err(e) { failure = .Some(e) }
+    if debt.hover {
+        match try d.resume_hover() {
+            .Ok(_) => {}
+            .Err(e) => failure = .Some(e),
+        }
+    }
+    if failure is .Some(e) { fail e }
+}
+
+fn Desk.resume_hover(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    if hyprhand.hypr.follow_mouse()? == POINTER_ONLY { hyprhand.hypr.set_follow_mouse(HOVER_FOCUS)? }
+    d.record(Debt { hover: false, ..d.debt()? })?
+}
+
+fn Desk.pause_hover(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    if hyprhand.hypr.follow_mouse()? != HOVER_FOCUS { return }
+    d.record(Debt { hover: true, ..d.debt()? })?
+    hyprhand.hypr.set_follow_mouse(POINTER_ONLY)?
+}
+
+pub fn Desk.with_real_input<R>(d: Desk, grip: Grip, action: |Lease| -> Result<R, hyprhand.Problem> from { action }) -> R
+    needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands }
+    fails { hyprhand.Problem }
+{
+    let lock = std.sys.Fs.lock_path_within("${d.directory}/input", std.time.seconds(20)) catch {
+        e => fail if e.kind == .TimedOut { hyprhand.problem("Another agent holds the input lock; try again") } else { hyprhand.problem("cannot take the input lock: $e") }
+    }
+    let lease = Lease { lock: move lock, nested: d.nested }
+    defer { let_go(move lease) }
+    if (try d.settle_debt(lease)) is .Err(e) {
+        let left = d.debt()?
+        if left.buttons.len() + left.keys.len() > 0 { fail hyprhand.problem("An earlier run left a button or key pressed and it cannot be released, so nothing was sent: $e") }
+    }
+    if (try d.pause_hover()) is .Err(e) {
+        let _ = try d.settle_debt(lease)
+        fail e
+    }
+    let before: Option<Before> = if d.restores && !grip.stay { (try remember()).ok() } else { .None }
+    let outcome: Result<R, hyprhand.Problem> = match try grip.take() {
+        .Ok(_) => action(lease),
+        .Err(e) => .Err(e.clone()),
+    }
+    if before is .Some(b) { d.give_back(lease, b) }
+    let settled = try d.settle_debt(lease)
+    match outcome {
+        .Err(e) => fail e,
+        .Ok(value) => {
+            settled?
+            value
+        }
+    }
+}

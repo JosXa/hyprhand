@@ -1,0 +1,176 @@
+namespace hyprhand.a11y
+
+pub service Desktop {
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error }
+}
+
+const PATIENCE: i64 = 2_000_000_000
+const APPS_WAKE_UP: i64 = 600_000_000
+const ACTION_LIMIT: i64 = 64
+const DBUS: str = "org.freedesktop.DBus"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+
+fn bus_call(member: str, interface: str, move args: Vec<hyprhand.dbus.Value>) -> hyprhand.dbus.Call {
+    hyprhand.dbus.Call { destination: "org.a11y.Bus", path: "/org/a11y/bus", interface: interface.clone(), member: member.clone(), args: move args }
+}
+
+fn find_accessibility_bus(mut session: hyprhand.dbus.Bus) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.dbus.Error }
+{
+    let enabled = session.call(bus_call("Get", PROPERTIES, [.Str("org.a11y.Status"), .Str("IsEnabled")]), PATIENCE)?
+    if enabled.len() == 0 || enabled[0].as_bool() != .Some(true) {
+        let _ = session.call(bus_call("Set", PROPERTIES, [.Str("org.a11y.Status"), .Str("IsEnabled"), .Variant { inner: [.Bool(true)] }]), PATIENCE)?
+        std.sys.Clock.sleep(std.time.Duration { ns: APPS_WAKE_UP })
+    }
+    let reply = session.call(bus_call("GetAddress", "org.a11y.Bus", []), PATIENCE)?
+    if reply.len() == 0 { fail .Protocol }
+    reply[0].as_str() ?? ""
+}
+
+linear struct Line { bus: Option<hyprhand.dbus.Bus> }
+
+fn dial(session_bus: str, uid: u32) -> hyprhand.dbus.Bus
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.dbus.Error }
+{
+    let session = hyprhand.dbus.connect(session_bus, uid, PATIENCE)?
+    let found = try find_accessibility_bus(mut session)
+    hyprhand.dbus.Bus.close(move session)
+    hyprhand.dbus.connect(found?, uid, PATIENCE)?
+}
+
+fn close_line(move line: std.sync.Mutex<Line>) needs { std.sys.Net } {
+    let Line { bus } = move std.sync.Mutex.into_inner(move line)
+    if move bus is .Some(open) { hyprhand.dbus.Bus.close(move open) }
+}
+
+fn Line.call(mut line: Line, call: hyprhand.dbus.Call, session_bus: str, uid: u32) -> Vec<hyprhand.dbus.Value>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.dbus.Error }
+{
+    let bus = match move std.mem.replace(mut line.bus, .None) { .Some(open) => move open, .None => dial(session_bus, uid)? }
+    let outcome = try bus.call(call, PATIENCE)
+    let usable = match outcome { .Ok(_) => true, .Err(e) => e is .Remote { name: _, message: _ } || e is .TimedOut }
+    if usable { if move std.mem.replace(mut line.bus, .Some(move bus)) is .Some(stale) { hyprhand.dbus.Bus.close(move stale) } } else { hyprhand.dbus.Bus.close(move bus) }
+    outcome?
+}
+
+pub layer Desktop.Live(session_bus: str, uid: u32): Desktop
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let line: std.sync.Mutex<Line> = std.sync.Mutex.new(Line { bus: .None })
+    defer close_line(move line)
+
+    fn call(peer: str, path: str, interface: str, member: str, args: Vec<hyprhand.dbus.Value>) -> Vec<hyprhand.dbus.Value> fails { hyprhand.dbus.Error } {
+        std.sync.Mutex.with(line) { mut open =>
+            open.call(hyprhand.dbus.Call { destination: peer.clone(), path: path.clone(), interface: interface.clone(), member: member.clone(), args: args.clone() }, session_bus, uid)?
+        }
+    }
+}
+
+pub struct Node { peer: str, path: str }
+
+pub fn root() -> Node { Node { peer: "org.a11y.atspi.Registry", path: "/org/a11y/atspi/accessible/root" } }
+
+fn Node.ask(n: Node, interface: str, member: str, move args: Vec<hyprhand.dbus.Value>) -> Option<hyprhand.dbus.Value> needs { Desktop } {
+    let reply = Desktop.call(n.peer, n.path, "org.a11y.atspi.$interface", member, args) catch { _ => return .None }
+    if reply.len() == 0 { .None } else { .Some(reply[0].clone()) }
+}
+
+pub fn failure(e: hyprhand.dbus.Error) -> ActionError {
+    if e is .Remote { name, message: _ } { if name != "org.freedesktop.DBus.Error.NoReply" { return .Refused(e.message()) } }
+    .Unclear(e.message())
+}
+
+fn Node.command(n: Node, interface: str, member: str, move args: Vec<hyprhand.dbus.Value>) -> bool needs { Desktop } fails { ActionError } {
+    let reply = Desktop.call(n.peer, n.path, "org.a11y.atspi.$interface", member, args) catch { e => fail failure(e) }
+    reply.len() > 0 && (reply[0].as_bool() ?? false)
+}
+
+fn Node.property(n: Node, interface: str, name: str) -> Option<hyprhand.dbus.Value> needs { Desktop } {
+    let reply = Desktop.call(n.peer, n.path, PROPERTIES, "Get", [.Str("org.a11y.atspi.$interface"), .Str(name.clone())]) catch { _ => return .None }
+    if reply.len() == 0 { .None } else { .Some(reply[0].clone()) }
+}
+
+fn reference(value: hyprhand.dbus.Value) -> Option<Node> {
+    let parts = value.items()
+    if parts.len() != 2 { return .None }
+    let path = parts[1].as_str() ?? ""
+    if path == "" || path == "/org/a11y/atspi/null" { return .None }
+    .Some(Node { peer: parts[0].as_str() ?? "", path: path })
+}
+
+pub fn Node.child(n: Node, index: u64) -> Option<Node> needs { Desktop } {
+    let .Some(found) = n.ask("Accessible", "GetChildAtIndex", [.I32(index.to_i32())]) else { return .None }
+    reference(found)
+}
+
+pub fn Node.child_count(n: Node) -> u64 needs { Desktop } {
+    let count = (n.property("Accessible", "ChildCount") ?? .I32(0)).as_i64() ?? 0
+    if count < 0 { 0 } else { count.to_u64() }
+}
+
+pub fn Node.text_property(n: Node, name: str) -> str needs { Desktop } {
+    ((n.property("Accessible", name) ?? .Str("")).as_str() ?? "").trim()
+}
+
+pub fn Node.role(n: Node) -> str needs { Desktop } {
+    if n.ask("Accessible", "GetRole", []) is .Some(number) {
+        if standard_role(number.as_i64() ?? -1) is .Some(name) { return name }
+    }
+    (n.ask("Accessible", "GetRoleName", []) ?? .Str("")).as_str() ?? ""
+}
+
+pub fn Node.offers(n: Node, interface: str) -> bool needs { Desktop } {
+    for offered in (n.ask("Accessible", "GetInterfaces", []) ?? .Fields { items: [] }).items() {
+        if offered.as_str() == .Some("org.a11y.atspi.$interface") { return true }
+    }
+    false
+}
+
+pub fn Node.pid(n: Node) -> u64 needs { Desktop } {
+    let reply = Desktop.call(DBUS, "/org/freedesktop/DBus", DBUS, "GetConnectionUnixProcessID", [.Str(n.peer.clone())]) catch { _ => return 0 }
+    if reply.len() == 0 { return 0 }
+    (reply[0].as_i64() ?? 0).to_u64()
+}
+
+pub fn Node.states(n: Node) -> States needs { Desktop } {
+    let words = (n.ask("Accessible", "GetState", []) ?? .Fields { items: [] }).items()
+    let bits = 0u64
+    for i in 0..words.len() {
+        if i < 2 { bits = bits | ((words[i].as_i64() ?? 0).to_u64() << (i * 32)) }
+    }
+    States { bits: bits }
+}
+
+pub fn Node.extents(n: Node) -> Option<hyprhand.Box> needs { Desktop } {
+    let .Some(found) = n.ask("Component", "GetExtents", [.U32(1)]) else { return .None }
+    let sides = found.items()
+    if hyprhand.dbus.signature_of(sides) != "iiii" { return .None }
+    .Some(hyprhand.Box { x: sides[0].as_i64() ?? 0, y: sides[1].as_i64() ?? 0, w: sides[2].as_i64() ?? 0, h: sides[3].as_i64() ?? 0 })
+}
+
+pub fn Node.actions(n: Node) -> Vec<str> needs { Desktop } {
+    let count = (n.property("Action", "NActions") ?? .I32(0)).as_i64() ?? 0
+    let names: Vec<str> = []
+    for i in 0..std.num.min(count, ACTION_LIMIT) { names.push((n.ask("Action", "GetName", [.I32(i.to_i32())]) ?? .Str("")).as_str() ?? "") }
+    names
+}
+
+pub fn Node.text(n: Node) -> Option<str> needs { Desktop } {
+    let .Some(length) = n.property("Text", "CharacterCount") else { return .None }
+    let count = length.as_i64() ?? 0
+    let shown = if count > 400 { 400 } else { count }
+    let .Some(content) = n.ask("Text", "GetText", [.I32(0), .I32(shown.to_i32())]) else { return .None }
+    content.as_str()
+}
+
+pub fn Node.range(n: Node) -> Option<Range> needs { Desktop } {
+    let .Some(current) = n.property("Value", "CurrentValue") else { return .None }
+    .Some(Range {
+        current: current.as_f64() ?? 0.0,
+        min: (n.property("Value", "MinimumValue") ?? .F64(0.0)).as_f64() ?? 0.0,
+        max: (n.property("Value", "MaximumValue") ?? .F64(0.0)).as_f64() ?? 0.0,
+    })
+}

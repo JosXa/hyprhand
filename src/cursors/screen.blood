@@ -1,0 +1,301 @@
+namespace hyprhand.cursors
+
+const OVERLAY_LAYER: u32 = 3
+const ALL_EDGES: u32 = 15
+const ARGB: u32 = 0
+
+struct Output {
+    global: u32
+    output: u32
+    position: u32
+    surface: u32
+    layer: u32
+    viewport: u32
+    fraction: u32
+    x: i32
+    y: i32
+    width: u32
+    height: u32
+    scale: u32
+    frame: u32
+    swap: Swap
+}
+
+linear struct Sheet {
+    surface: u32
+    width: u64
+    height: u64
+    pixels: hyprhand.wayland.Pixels
+    buffers: [u32; 2]
+    drawn: [Vec<Area>; 2]
+    shown: Vec<Area>
+}
+
+struct Services { compositor: u32, shm: u32, viewporter: u32, fractions: u32, positions: u32, layers: u32 }
+
+pub linear struct Overlay {
+    connection: hyprhand.wayland.Connection
+    registry: u32
+    services: Services
+    outputs: Vec<Output>
+    sheets: Vec<Sheet>
+    painter: Painter
+}
+
+fn find_services(mut c: hyprhand.wayland.Connection, registry: u32, globals: Vec<hyprhand.wayland.Global>) -> Services
+    needs { std.sys.Net } fails { hyprhand.wayland.Error }
+{
+    Services {
+        compositor: c.bind(registry, globals, "wl_compositor", 4)?,
+        shm: c.bind(registry, globals, "wl_shm", 1)?,
+        viewporter: c.bind(registry, globals, "wp_viewporter", 1)?,
+        fractions: c.bind(registry, globals, "wp_fractional_scale_manager_v1", 1)?,
+        positions: c.bind(registry, globals, "zxdg_output_manager_v1", 3)?,
+        layers: c.bind(registry, globals, "zwlr_layer_shell_v1", 4)?,
+    }
+}
+
+pub fn Overlay.close(move o: Overlay) needs { std.sys.Net, hyprhand.wayland.Kernel } {
+    let Overlay { connection, registry: _, services: _, outputs: _, sheets, painter: _ } = move o
+    Vec.drain_with(move sheets) { move sheet => release_sheet(move sheet) }
+    hyprhand.wayland.Connection.close(move connection)
+}
+
+fn release_sheet(move sheet: Sheet) needs { hyprhand.wayland.Kernel } {
+    let Sheet { pixels, surface: _, width: _, height: _, buffers: _, drawn: _, shown: _ } = move sheet
+    hyprhand.wayland.Pixels.release(move pixels)
+}
+
+fn add_output(mut c: hyprhand.wayland.Connection, registry: u32, s: Services, global: u32) -> Output
+    needs { std.sys.Net } fails { hyprhand.wayland.Error }
+{
+    let output = c.new_id()
+    c.send(hyprhand.wayland.request(registry, 0).uint(global).string("wl_output").uint(2).uint(output))?
+    let position = c.new_id()
+    c.send(hyprhand.wayland.request(s.positions, 1).uint(position).uint(output))?
+    let surface = c.new_id()
+    c.send(hyprhand.wayland.request(s.compositor, 0).uint(surface))?
+    let layer = c.new_id()
+    c.send(hyprhand.wayland.request(s.layers, 0).uint(layer).uint(surface).uint(output).uint(OVERLAY_LAYER).string("hyprhand"))?
+    c.send(hyprhand.wayland.request(layer, 1).uint(ALL_EDGES))?
+    c.send(hyprhand.wayland.request(layer, 2).int(-1))?
+    c.send(hyprhand.wayland.request(layer, 4).uint(0))?
+    let empty = c.new_id()
+    c.send(hyprhand.wayland.request(s.compositor, 1).uint(empty))?
+    c.send(hyprhand.wayland.request(surface, 5).uint(empty))?
+    c.send(hyprhand.wayland.request(empty, 0))?
+    let viewport = c.new_id()
+    c.send(hyprhand.wayland.request(s.viewporter, 1).uint(viewport).uint(surface))?
+    let fraction = c.new_id()
+    c.send(hyprhand.wayland.request(s.fractions, 1).uint(fraction).uint(surface))?
+    c.send(hyprhand.wayland.request(surface, 6))?
+    Output {
+        global: global, output: output, position: position, surface: surface, layer: layer, viewport: viewport, fraction: fraction,
+        x: 0, y: 0, width: 0, height: 0, scale: 120, frame: 0, swap: swap(),
+    }
+}
+
+pub fn open_overlay(path: str, move painter: Painter, timeout_ns: i64) -> Overlay
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.wayland.Kernel }
+    fails { hyprhand.wayland.Error }
+{
+    let connection = hyprhand.wayland.connect(path)?
+    let o = Overlay {
+        connection: move connection, registry: 0, outputs: [], sheets: Vec.new_linear<Sheet>(), painter: move painter,
+        services: Services { compositor: 0, shm: 0, viewporter: 0, fractions: 0, positions: 0, layers: 0 },
+    }
+    match try o.set_up(timeout_ns) {
+        .Ok(_) => move o,
+        .Err(e) => {
+            Overlay.close(move o)
+            fail e
+        },
+    }
+}
+
+fn Overlay.set_up(mut o: Overlay, timeout_ns: i64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { hyprhand.wayland.Error }
+{
+    let (registry, globals) = o.connection.globals(timeout_ns)?
+    o.registry = registry
+    o.services = find_services(mut o.connection, registry, globals)?
+    for g in globals {
+        if g.interface != "wl_output" { continue }
+        o.outputs.push(add_output(mut o.connection, registry, o.services, g.name)?)
+    }
+    for event in o.connection.round_trip(timeout_ns)? {
+        o.handle(event)?
+    }
+}
+
+pub fn Overlay.socket(o: Overlay) -> std.os.BorrowedFd from { o } { o.connection.fd.borrow() }
+
+pub fn Overlay.receive(mut o: Overlay) needs { std.sys.Net } fails { hyprhand.wayland.Error } {
+    o.connection.receive()?
+    while o.connection.pending()? is .Some(event) { o.handle(event)? }
+}
+
+fn Overlay.handle(mut o: Overlay, event: hyprhand.wayland.Event)
+    needs { std.sys.Net } fails { hyprhand.wayland.Error }
+{
+    let args = hyprhand.wayland.arguments()
+    if event.object == o.registry {
+        let global = event.uint(mut args)?
+        if event.opcode == 0 && event.string(mut args)? == "wl_output" {
+            o.outputs.push(add_output(mut o.connection, o.registry, o.services, global)?)
+        }
+        if event.opcode == 1 { o.remove_output(global)? }
+        return
+    }
+    for i in 0..o.sheets.len() {
+        for k in 0..2 {
+            if o.sheets[i].buffers[k] != event.object { continue }
+            let surface = o.sheets[i].surface
+            for j in 0..o.outputs.len() { if o.outputs[j].surface == surface { o.outputs[j].swap.released(k) } }
+        }
+    }
+    for i in 0..o.outputs.len() {
+        if event.object == o.outputs[i].position && event.opcode == 0 {
+            o.outputs[i].x = event.int(mut args)?
+            o.outputs[i].y = event.int(mut args)?
+            o.outputs[i].swap.request()
+        } else if event.object == o.outputs[i].fraction {
+            o.outputs[i].scale = event.uint(mut args)?
+            o.outputs[i].swap.request()
+        } else if event.object == o.outputs[i].frame {
+            o.outputs[i].frame = 0
+            o.outputs[i].swap.framed()
+        } else if event.object == o.outputs[i].layer {
+            if event.opcode == 1 {
+                let global = o.outputs[i].global
+                o.remove_output(global)?
+                return
+            }
+            let serial = event.uint(mut args)?
+            o.connection.send(hyprhand.wayland.request(o.outputs[i].layer, 6).uint(serial))?
+            o.outputs[i].width = event.uint(mut args)?
+            o.outputs[i].height = event.uint(mut args)?
+            o.outputs[i].swap.request()
+        }
+    }
+}
+
+fn Overlay.remove_output(mut o: Overlay, global: u32) needs { std.sys.Net } fails { hyprhand.wayland.Error } {
+    for i in 0..o.outputs.len() {
+        if o.outputs[i].global != global { continue }
+        let .Ok(gone) = try o.outputs.remove(i) else { return }
+        for (object, opcode) in [(gone.fraction, 0u16), (gone.viewport, 0), (gone.layer, 7), (gone.surface, 0), (gone.position, 0)] {
+            o.connection.send(hyprhand.wayland.request(object, opcode))?
+        }
+        return
+    }
+}
+
+pub fn Overlay.redraw(mut o: Overlay) { for i in 0..o.outputs.len() { o.outputs[i].swap.request() } }
+
+pub fn Overlay.is_settled(o: Overlay) -> bool { !o.outputs.any({ out => !out.swap.is_settled() }) }
+
+fn Overlay.drop_sheets(mut o: Overlay, keep: |Sheet| -> bool) needs { std.sys.Net, hyprhand.wayland.Kernel } fails { hyprhand.wayland.Error } {
+    let sheets = std.mem.replace(mut o.sheets, move Vec.new_linear<Sheet>())
+    let unused: Vec<u32> = []
+    Vec.drain_with(move sheets) { move sheet =>
+        if keep(sheet) {
+            o.sheets.push_linear(move sheet)
+        } else {
+            for buffer in sheet.buffers { unused.push(buffer) }
+            release_sheet(move sheet)
+        }
+    }
+    for buffer in unused { o.connection.send(hyprhand.wayland.request(buffer, 0))? }
+}
+
+fn Overlay.sheet_for(mut o: Overlay, output: Output) -> u64
+    needs { std.sys.Net, hyprhand.wayland.Kernel, std.Unsafe } fails { hyprhand.wayland.Error }
+{
+    let width = (output.width.to_u64() * output.scale.to_u64() + 60) / 120
+    let height = (output.height.to_u64() * output.scale.to_u64() + 60) / 120
+    o.drop_sheets({ s => s.surface != output.surface || (s.width == width && s.height == height) })?
+    for i in 0..o.sheets.len() { if o.sheets[i].surface == output.surface { return i } }
+    let size = width * height * 4
+    let pixels = hyprhand.wayland.Pixels.create(size * 2) catch { e => fail hyprhand.wayland.Error.System(e) }
+    let sheet = Sheet {
+        surface: output.surface, width: width, height: height, pixels: move pixels,
+        buffers: [0, 0], drawn: [[], []], shown: [Area { x0: 0, y0: 0, x1: width.to_i64(), y1: height.to_i64() }],
+    }
+    match try o.share(mut sheet, output) {
+        .Ok(_) => {},
+        .Err(e) => {
+            release_sheet(move sheet)
+            fail e
+        },
+    }
+    o.sheets.push_linear(move sheet)
+    for j in 0..o.outputs.len() { if o.outputs[j].surface == output.surface { o.outputs[j].swap.resized() } }
+    o.sheets.len() - 1
+}
+
+fn Overlay.share(mut o: Overlay, mut sheet: Sheet, output: Output)
+    needs { std.sys.Net, hyprhand.wayland.Kernel, std.Unsafe } fails { hyprhand.wayland.Error }
+{
+    let pool = o.connection.new_id()
+    let size = sheet.width * sheet.height * 4
+    o.connection.send_pixels(hyprhand.wayland.request(o.services.shm, 0).uint(pool).uint((size * 2).to_u32()), sheet.pixels)?
+    for k in 0..2 {
+        let buffer = o.connection.new_id()
+        o.connection.send(hyprhand.wayland.request(pool, 0).uint(buffer).uint((size * k).to_u32())
+            .uint(sheet.width.to_u32()).uint(sheet.height.to_u32()).uint((sheet.width * 4).to_u32()).uint(ARGB))?
+        sheet.buffers[k] = buffer
+    }
+    o.connection.send(hyprhand.wayland.request(pool, 1))?
+}
+
+pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
+    needs { std.sys.Net, hyprhand.wayland.Kernel, std.Unsafe } fails { hyprhand.wayland.Error }
+{
+    let surfaces = o.outputs.map({ out => out.surface })
+    o.drop_sheets({ s => surfaces.contains(s.surface) })?
+    for i in 0..o.outputs.len() {
+        let output = o.outputs[i].clone()
+        if !output.swap.stale || output.width == 0 || output.height == 0 { continue }
+        let at = o.sheet_for(output)?
+        let view = View { x: output.x.to_f64(), y: output.y.to_f64(), scale: output.scale.to_f64() / 120.0 }
+        let whole = Area { x0: 0, y0: 0, x1: o.sheets[at].width.to_i64(), y1: o.sheets[at].height.to_i64() }
+        let current = if visible { merge([a.overlap(whole) for a in o.painter.areas(stage, view, now)]) } else { [] }
+        let .Some(k) = o.outputs[i].swap.begin(visible, current.len() > 0) else { continue }
+        for area in united(o.sheets[at].drawn[k], current) {
+            if visible {
+                let tile = o.painter.paint(stage, view, area, now) catch { _ => continue }
+                blit(o.sheets[at], k, area, tile.pixels)
+            } else {
+                blit(o.sheets[at], k, area, Vec.filled<u8>(((area.x1 - area.x0) * (area.y1 - area.y0) * 4).to_u64(), 0))
+            }
+        }
+        o.connection.send(hyprhand.wayland.request(output.viewport, 2).uint(output.width).uint(output.height))?
+        o.connection.send(hyprhand.wayland.request(output.surface, 1).uint(o.sheets[at].buffers[k]).int(0).int(0))?
+        for area in united(o.sheets[at].shown, current) {
+            o.connection.send(hyprhand.wayland.request(output.surface, 9).int(area.x0.to_i32()).int(area.y0.to_i32())
+                .int((area.x1 - area.x0).to_i32()).int((area.y1 - area.y0).to_i32()))?
+        }
+        let frame = o.connection.new_id()
+        o.connection.send(hyprhand.wayland.request(output.surface, 3).uint(frame))?
+        o.connection.send(hyprhand.wayland.request(output.surface, 6))?
+        o.sheets[at].drawn[k] = current.clone()
+        o.sheets[at].shown = current
+        o.outputs[i].frame = frame
+    }
+}
+
+fn united(a: Vec<Area>, b: Vec<Area>) -> Vec<Area> {
+    let all = a.clone()
+    for area in b { all.push(area) }
+    merge(all)
+}
+
+fn blit(sheet: Sheet, k: u64, area: Area, tile: Vec<u8>) needs { hyprhand.wayland.Kernel } {
+    let row = ((area.x1 - area.x0) * 4).to_u64()
+    for y in 0..(area.y1 - area.y0).to_u64() {
+        let at = (k * sheet.height + area.y0.to_u64() + y) * sheet.width * 4 + area.x0.to_u64() * 4
+        sheet.pixels.write(at, tile[y * row..(y + 1) * row])
+    }
+}

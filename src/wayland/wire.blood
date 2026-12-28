@@ -1,0 +1,78 @@
+namespace hyprhand.wayland
+
+pub struct Request { object: u32, opcode: u16, body: Vec<u8> }
+
+fn put_word(mut out: Vec<u8>, value: u32) {
+    for shift in [0u32, 8, 16, 24] { out.push((value >> shift).to_u8()) }
+}
+
+pub fn request(object: u32, opcode: u16) -> Request { Request { object: object, opcode: opcode, body: [] } }
+
+pub fn Request.uint(move r: Request, value: u32) -> Request {
+    put_word(mut r.body, value)
+    r
+}
+
+pub fn Request.int(move r: Request, value: i32) -> Request {
+    put_word(mut r.body, value.to_u32())
+    r
+}
+
+pub fn Request.string(move r: Request, value: str) -> Request {
+    put_word(mut r.body, value.len().to_u32() + 1)
+    for i in 0..value.len() { r.body.push(value.byte(i)) }
+    r.body.push(0)
+    while r.body.len() % 4 != 0 { r.body.push(0) }
+    r
+}
+
+pub fn Request.encode(r: Request) -> Vec<u8> {
+    assert r.body.len() + 8 < 65536
+    let out: Vec<u8> = []
+    put_word(mut out, r.object)
+    put_word(mut out, ((r.body.len().to_u32() + 8) << 16) | r.opcode.to_u32())
+    for byte in r.body { out.push(byte) }
+    out
+}
+
+pub struct Event { object: u32, opcode: u16, body: Vec<u8> }
+
+fn word_at(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+}
+
+pub fn event_length(data: [u8]) -> Option<u64> fails { Error } {
+    if data.len() < 8 { return .None }
+    let length = (word_at(data, 4) >> 16).to_u64()
+    if length < 8 || length % 4 != 0 { fail .Garbled }
+    if data.len() < length { .None } else { .Some(length) }
+}
+
+pub fn decode_event(data: [u8]) -> Event {
+    let body: Vec<u8> = []
+    for i in 8..data.len() { body.push(data[i]) }
+    Event { object: word_at(data, 0), opcode: word_at(data, 4).to_u16(), body: body }
+}
+
+pub struct Arguments { at: u64 }
+
+pub fn arguments() -> Arguments { Arguments { at: 0 } }
+
+pub fn Event.uint(e: Event, mut args: Arguments) -> u32 fails { Error } {
+    if e.body.len() < args.at + 4 { fail .Garbled }
+    let value = word_at(e.body, args.at)
+    args.at += 4
+    value
+}
+
+pub fn Event.int(e: Event, mut args: Arguments) -> i32 fails { Error } { e.uint(mut args)?.to_i32() }
+
+pub fn Event.string(e: Event, mut args: Arguments) -> str fails { Error } {
+    let length = e.uint(mut args)?.to_u64()
+    if length == 0 { return "" }
+    let padded = (length + 3) / 4 * 4
+    if e.body.len() < args.at + padded { fail .Garbled }
+    let text = std.text.from_utf8_lossy(e.body[args.at..args.at + length - 1])
+    args.at += padded
+    text
+}

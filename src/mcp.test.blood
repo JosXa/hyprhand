@@ -1,0 +1,37 @@
+namespace hyprhand.mcp
+
+fn said(line: str) -> std.json.Value { if respond(line) is .Say(message) { message.clone() } else { .Null } }
+
+fn input_schema(name: str) -> std.json.Value {
+    for tool in hyprhand.hypr.items_of(tools()) { if hyprhand.hypr.text_of(tool, "name") == name { return hyprhand.hypr.field(tool, "inputSchema") } }
+    .Null
+}
+
+test "notifications stay unanswered, everything else gets one answer with its id" {
+    assert respond("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") is .Silence
+    assert respond("  ") is .Silence
+    assert said("{\"id\":\"a\",\"method\":\"ping\"}").encode() == "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"result\":{}}"
+    assert hyprhand.hypr.number_of(hyprhand.hypr.field(said("{\"id\":1,\"method\":\"nope\"}"), "error"), "code") == -32601
+    assert hyprhand.hypr.number_of(hyprhand.hypr.field(said("{oops"), "error"), "code") == -32700
+    assert hyprhand.hypr.flag_of(hyprhand.hypr.field(said("{\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"skill_path\"}}"), "result"), "isError")
+}
+
+test "a tool call becomes an order that its own process reads back" {
+    let response = respond("{\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"focus_window\",\"arguments\":{\"agent\":\"Ada\",\"target\":\"kitty\",\"stay\":true,\"keys\":[\"a\",\"b\"],\"to\":null}}}")
+    let text = if response is .Run { id: _, order } { order.clone() } else { "" }
+    let order = read_order(text)?
+    assert order.name == "focus-window"
+    assert order.agent == .Some("Ada")
+    assert [entry.key.clone() for entry in order.input] == ["target", "stay", "keys"]
+    assert order.input[2].values == [.Some("a"), .Some("b")]
+}
+
+test "schemas name the required options and the defaults" {
+    assert hyprhand.hypr.field(input_schema("set_value"), "required").encode().contains("\"value\"")
+    assert hyprhand.hypr.field(input_schema("wait_for"), "required").encode() == "[\"condition\"]"
+    let scroll = input_schema("scroll")
+    assert hyprhand.hypr.field(scroll, "required").is_null()
+    let amount = hyprhand.hypr.field(hyprhand.hypr.field(scroll, "properties"), "amount")
+    assert hyprhand.hypr.field(amount, "default").as_f64() == .Some(3.0)
+    assert input_schema("skill_path").is_null()
+}

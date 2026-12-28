@@ -1,0 +1,84 @@
+namespace hyprhand.target
+
+@derive(Eq, Show)
+pub enum Reference {
+    Element(str)
+    Point { x: f64, y: f64 }
+    Window(str)
+}
+
+fn is_digits(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for i in 0..text.len() { if text.byte(i) < 48 || text.byte(i) > 57 { return false } }
+    true
+}
+
+fn coordinate(text: str) -> Option<f64> {
+    let digits = text.trim()
+    let unsigned = if std.text.starts_with(digits, "-") { digits[1..digits.len()].clone() } else { digits.clone() }
+    for part in std.text.splitn(unsigned, ".", 2) { if !is_digits(part) { return .None } }
+    (try std.num.parse_f64(digits)).ok()
+}
+
+fn point(text: str) -> Option<Reference> {
+    let parts = std.text.split(text, ",")
+    if parts.len() != 2 { return .None }
+    let .Some(x) = coordinate(parts[0]) else { return .None }
+    let .Some(y) = coordinate(parts[1]) else { return .None }
+    .Some(.Point { x: x, y: y })
+}
+
+pub fn parse_reference(text: str) -> Reference fails { hyprhand.Problem } {
+    if text == "" { fail hyprhand.problem("A target is required: eN, a window id, or x,y") }
+    if text.byte(0) == 101 && is_digits(text[1..text.len()]) { return .Element(text.clone()) }
+    point(text) ?? .Window(text.clone())
+}
+
+pub struct Aim {
+    x: i64
+    y: i64
+    bounds: Option<hyprhand.Box>
+    window: Option<hyprhand.hypr.Window>
+    element: Option<hyprhand.a11y.Element>
+    label: Option<str>
+}
+
+pub fn unknown_element(id: str, agent: str) -> hyprhand.Problem {
+    hyprhand.problem("Unknown element \"$id\" for agent \"$agent\"; ids come from your latest observe or find")
+}
+
+pub fn window_gone(id: str) -> hyprhand.Problem { hyprhand.no_window("The window of $id is gone; run observe again") }
+
+pub fn at_element(element: hyprhand.a11y.Element, windows: Vec<hyprhand.hypr.Window>) -> Aim {
+    let (x, y) = element.bounds.center()
+    let window: Option<hyprhand.hypr.Window> = .None
+    for w in windows {
+        if w.id == element.window {
+            window = .Some(w.clone())
+            break
+        }
+    }
+    let label = if element.name == "" { element.role.clone() } else { element.name.clone() }
+    Aim { x: x, y: y, bounds: .Some(element.bounds), window: window, element: .Some(element.clone()), label: .Some(label) }
+}
+
+pub fn at_window(window: hyprhand.hypr.Window) -> Aim {
+    let (x, y) = window.bounds.center()
+    Aim { x: x, y: y, bounds: .Some(window.bounds), window: .Some(window.clone()), element: .None, label: .Some(window.app.clone()) }
+}
+
+pub fn at_point(x: f64, y: f64, base: Option<hyprhand.hypr.Window>, windows: Vec<hyprhand.hypr.Window>) -> Aim {
+    if base is .Some(w) {
+        return Aim { x: (w.bounds.x.to_f64() + x).round().to_i64(), y: (w.bounds.y.to_f64() + y).round().to_i64(), bounds: .None, window: .Some(w.clone()), element: .None, label: .None }
+    }
+    let column = x.round().to_i64()
+    let row = y.round().to_i64()
+    let window: Option<hyprhand.hypr.Window> = .None
+    for w in windows {
+        if w.visible && w.bounds.contains(column, row) {
+            window = .Some(w.clone())
+            break
+        }
+    }
+    Aim { x: column, y: row, bounds: .None, window: window, element: .None, label: .None }
+}

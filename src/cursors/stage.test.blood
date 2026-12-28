@@ -1,0 +1,44 @@
+namespace hyprhand.cursors
+
+const MS: i64 = 1_000_000
+
+fn message(text: str) -> Message fails { std.json.Bad } { std.json.decode<Message>(text)? }
+
+test "a click answers only on arrival and then leaves a ripple" {
+    let s = stage()
+    assert s.show(message(r##"{"op":"click","agent":"ada","color":"#ff8000","from":[0,0],"to":[300,400],"travel_ms":200}"##)?, 7, 0) == []
+    assert s.step(100 * MS) == []
+    assert s.cursors[0].x > 1.0 && s.cursors[0].x < 299.0
+    assert s.step(200 * MS) == [Answer { ticket: 7, x: 300, y: 400 }]
+    assert s.cursors[0].ripples.len() == 1 && s.cursors[0].color == 0xff8000
+    let _ = s.step(200 * MS + RIPPLE)
+    assert s.cursors[0].ripples.len() == 0
+}
+
+test "a new target answers the abandoned trip at once" {
+    let s = stage()
+    let _ = s.show(message(r#"{"op":"move","from":[0,0],"to":[100,0],"straight":true,"travel_ms":100}"#)?, 1, 0)
+    let _ = s.step(50 * MS)
+    assert s.show(message(r#"{"op":"move","to":[0,0],"straight":true,"travel_ms":100}"#)?, 2, 50 * MS) == [Answer { ticket: 1, x: 50, y: 0 }]
+    assert s.step(150 * MS) == [Answer { ticket: 2, x: 0, y: 0 }]
+}
+
+test "forgetting a travelling cursor still answers its caller" {
+    let s = stage()
+    let _ = s.show(message(r#"{"op":"move","agent":"ada","from":[5,5],"to":[100,0]}"#)?, 3, 0)
+    assert s.forget("ada") == [Answer { ticket: 3, x: 5, y: 5 }]
+    assert s.cursors.len() == 0
+}
+
+test "an idle cursor lingers, fades and leaves, and typing keeps it up" {
+    let s = stage()
+    let _ = s.show(message(r#"{"op":"move","agent":"idle","to":[9,9]}"#)?, 1, 0)
+    let _ = s.show(message(r#"{"op":"type","agent":"typist","to":[9,9],"seconds":10}"#)?, 2, 0)
+    let _ = s.step(3400 * MS)
+    assert s.cursors[0].opacity(3400 * MS) == 1.0
+    assert s.cursors[0].opacity(3900 * MS) == 0.5
+    let _ = s.step(4300 * MS)
+    assert s.cursors.len() == 1 && s.cursors[0].name == "typist"
+    let _ = s.step(14300 * MS)
+    assert s.cursors.len() == 0
+}

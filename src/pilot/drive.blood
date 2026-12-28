@@ -1,0 +1,219 @@
+namespace hyprhand.pilot
+
+const SETTLE: i64 = 350_000_000
+const WAIT: i64 = 800_000_000
+const YES: f64 = 0.7
+const NO: f64 = 0.3
+const CHECK_ITEMS: u64 = 150
+const ZOOM: f64 = 3.0
+const ZOOM_MINIMUM: f64 = 420.0
+const ABSENT: f64 = 0.1
+const NOTCHES: u64 = 5
+const LONGEST_PAUSE: i64 = 3_600_000
+
+pub bundle Cockpit = {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, http.Client,
+    hyprhand.hypr.Compositor, hyprhand.input.Hands, hyprhand.cursors.Cursors, hyprhand.a11y.Desktop, hyprhand.capture.Camera
+}
+
+pub struct Found { target: hyprhand.target.Aim, report: std.json.Value }
+
+pub struct Verdict { word: str, score: f64, window: str, millis: i64 }
+
+fn pause(ns: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ns }) }
+
+fn wall_text() -> str needs { std.sys.Process } {
+    let command = std.sys.Command { args: ["LC_ALL=C", "date", "+%A %-d %B %Y at %H:%M"], ..std.sys.command("env") }
+    let output = std.sys.Process.run_status(command) catch { _ => return "unknown" }
+    std.text.trim(output.stdout).clone()
+}
+
+fn perform(me: hyprhand.act.Me, deed: Deed) needs { Cockpit } fails { hyprhand.Problem } {
+    match deed {
+        .Wait => pause(WAIT),
+        .Click { target, label } => { let _ = me.click(target, hyprhand.act.Press { button: .Left, double: false, physical: false, action: .None, stay: false, label: .Some(label.clone()) })? },
+        .Type { target, text } => { let _ = me.type_text(.Some(target.clone()), text, hyprhand.act.Typing { append: false, submit: false, keyboard: false, stay: false })? },
+        .Press { target, combo } => { let _ = me.press(.Some(target.clone()), [combo.clone()], false, false, .None)? },
+        .Scroll { target, direction } => { let _ = me.scroll(.Some(target.clone()), direction, NOTCHES)? },
+    }
+}
+
+fn advance(me: hyprhand.act.Me, mut r: Run, anchor: hyprhand.hypr.Window) needs { Cockpit } fails { hyprhand.Problem } {
+    let account = hyprhand.jev.account()
+    while r.is_open() {
+        me.assert_wanted()?
+        let screen = hyprhand.screen.read_screen(me, anchor, .WithoutItems, false)?
+        let .Some(request) = r.see(screen, wall_text()) else { return }
+        let .Some(seen) = screen else { return }
+        let answers = hyprhand.jev.ask(account, request)?
+        let .Some(deed) = r.decide(seen, request.state, answers)? else { return }
+        me.assert_wanted()?
+        perform(me, deed)?
+        pause(SETTLE)
+    }
+}
+
+pub fn drive(me: hyprhand.act.Me, assignment: Assignment, window: Option<str>) -> std.json.Value needs { Cockpit } fails { hyprhand.Problem } {
+    let anchor = hyprhand.screen.work_window(window)?
+    let r = run(assignment, anchor.id)
+    match try advance(me, mut r, anchor) {
+        .Ok(_) => {},
+        .Err(e) => r.finish(.Error, .Some(e.why)),
+    }
+    let log = me.agent.run_log()
+    let fields = r.summary(log)
+    let report = hyprhand.json.object(fields)
+    fields.push(("requests", hyprhand.json.list(r.requests)))
+    if (try me.agent.save_run(log, std.json.Value.encode(hyprhand.json.object(fields)))) is .Err(e) { report = hyprhand.json.with_field(report, "logProblem", hyprhand.json.words(e.why)) }
+    let windows: Vec<hyprhand.hypr.Window> = hyprhand.hypr.list_windows(true) catch { _ => [] }
+    for w in windows {
+        if w.id != r.window { continue }
+        me.agent.remember_window(w.address) catch { _ => {} }
+        break
+    }
+    report
+}
+
+fn title_card(window: hyprhand.hypr.Window) -> std.json.Value {
+    hyprhand.json.object([("app", hyprhand.json.words(window.app)), ("title", hyprhand.json.words(window.title))])
+}
+
+fn truth(name: str, instructions: str) -> hyprhand.jev.Asked { hyprhand.jev.Asked { name: name.clone(), question: .Truth { instructions: instructions.clone() } } }
+
+fn spot(instructions: str) -> hyprhand.jev.Asked { hyprhand.jev.Asked { name: "spot", question: .Spot { instructions: instructions.clone() } } }
+
+struct Look { present: f64, marked: Option<hyprhand.jev.Marked>, millis: i64 }
+
+fn Look.mark(l: Look) -> hyprhand.jev.Marked fails { hyprhand.Problem } {
+    let .Some(marked) = l.marked else { fail hyprhand.problem("Jev did not say where the control is") }
+    marked.clone()
+}
+
+fn look_for(account: hyprhand.jev.Account, description: str, photo: hyprhand.screen.Photo, picture: str, state: Vec<(str, std.json.Value)>) -> Look
+    needs { http.Client, std.sys.Clock }
+    fails { hyprhand.Problem }
+{
+    let answers = hyprhand.jev.ask(account, hyprhand.jev.Request {
+        state: hyprhand.json.object(state),
+        questions: [truth("present", "Is ${std.json.encode(description)} visible in `$picture`?"), spot("$description in `$picture`")],
+        pictures: [hyprhand.jev.Picture { name: picture.clone(), jpeg: photo.jpeg.clone() }],
+    })?
+    Look { present: answers.truth("present")?, marked: (try answers.spot("spot")).ok(), millis: answers.millis }
+}
+
+fn spot_by_vision(description: str, window: hyprhand.hypr.Window, least: f64) -> Found
+    needs { Cockpit }
+    fails { hyprhand.Problem }
+{
+    let account = hyprhand.jev.account()
+    let snapshot = hyprhand.screen.take_snapshot(window)?
+    let whole = snapshot.photo(.None)?
+    let first = look_for(account, description, whole, "screen", [("window", title_card(window)), ("screen", hyprhand.json.words("screen"))])?
+    let wanted = std.json.encode(description)
+    if first.present < ABSENT { fail hyprhand.problem("Jev does not see $wanted in ${window.id} (visible ${std.text.fmt_f64_fixed(first.present, 2)})") }
+    let part = hyprhand.capture.zoom_around(whole.to_window(first.mark()?.edges), window.bounds.w.to_f64(), window.bounds.h.to_f64(), ZOOM, ZOOM_MINIMUM)
+    let zoomed = snapshot.photo(.Some(part))?
+    let second = look_for(account, description, zoomed, "zoomed", [
+        ("window", title_card(window)), ("zoomed", hyprhand.json.words("zoomed")),
+        ("note", hyprhand.json.words("`zoomed` is an enlarged part of the window around where the control probably is.")),
+    ])?
+    if second.present < least {
+        let (x, y) = whole.to_screen(first.mark()?.edges).center()
+        fail hyprhand.problem("Jev found something for $wanted at $x,$y in ${window.id}, but a close look rejected it (${std.text.fmt_f64_fixed(second.present, 2)})")
+    }
+    let mark = second.mark()?
+    let bounds = zoomed.to_screen(mark.edges)
+    let (x, y) = bounds.center()
+    Found {
+        target: hyprhand.target.Aim { x: x, y: y, bounds: .Some(bounds), window: .Some(window.clone()), element: .None, label: .None },
+        report: hyprhand.json.object([
+            ("target", hyprhand.json.words("$x,$y")), ("via", hyprhand.json.words("vision")), ("confidence", hyprhand.json.number(second.present)),
+            ("bounds", hyprhand.json.box(bounds)), ("present", hyprhand.json.number(first.present)), ("box_confidence", hyprhand.json.number(mark.confidence)),
+            ("window", hyprhand.json.words(window.id)), ("ms", hyprhand.json.whole(first.millis + second.millis)),
+        ]),
+    }
+}
+
+fn read_work_window(me: hyprhand.act.Me, window: Option<str>, need: hyprhand.screen.Need, publish: bool) -> hyprhand.screen.Screen
+    needs { Cockpit }
+    fails { hyprhand.Problem }
+{
+    let anchor = hyprhand.screen.work_window(window)?
+    let .Some(screen) = hyprhand.screen.read_screen(me, anchor, need, publish)? else { fail hyprhand.no_window("The window ${anchor.id} closed") }
+    screen
+}
+
+pub fn locate(me: hyprhand.act.Me, description: str, window: Option<str>, least: f64, publish: bool) -> Found needs { Cockpit } fails { hyprhand.Problem } {
+    let screen = read_work_window(me, window, .Never, publish)?
+    if screen.items.len() == 0 { return spot_by_vision(description, screen.window, least)? }
+    let options = [hyprhand.jev.Criterion { key: item.key.clone(), about: item.criterion.clone() } for item in screen.items]
+    options.push(hyprhand.jev.Criterion { key: "none", about: "No listed item matches." })
+    let answers = hyprhand.jev.ask(hyprhand.jev.account(), hyprhand.jev.Request {
+        state: hyprhand.json.object([("looking_for", hyprhand.json.words(description)), ("window", title_card(screen.window))]),
+        questions: [choice("item", "Which on-screen item is ${std.json.encode(description)}? Pick \"none\" when no item matches.", options)],
+        pictures: [],
+    })?
+    let picked = answers.pick("item")?
+    let matching: Option<hyprhand.screen.Item> = if picked.choice == "none" || picked.confidence < least { .None } else { find_item(screen, picked.choice) }
+    let .Some(item) = matching else { return spot_by_vision(description, screen.window, least)? }
+    let label = if item.label == "" { item.element.role.clone() } else { item.label.clone() }
+    Found {
+        target: hyprhand.target.Aim { label: .Some(label), ..aim_at(item, screen) },
+        report: hyprhand.json.object([
+            ("target", hyprhand.json.words(item.key)), ("via", hyprhand.json.words("accessibility")), ("confidence", hyprhand.json.number(picked.confidence)),
+            ("label", hyprhand.json.words(item.label)), ("role", hyprhand.json.words(item.element.role)), ("window", hyprhand.json.words(screen.window.id)),
+            ("ms", hyprhand.json.whole(answers.millis)),
+        ]),
+    }
+}
+
+pub fn verdict_word(score: f64) -> str { if score >= YES { "yes" } else if score <= NO { "no" } else { "unsure" } }
+
+pub fn judge(me: hyprhand.act.Me, statement: str, window: Option<str>) -> Verdict needs { Cockpit } fails { hyprhand.Problem } {
+    let screen = read_work_window(me, window, .Always, false)?
+    let listed = [screen.items[i].criterion.clone() for i in 0..std.num.min(screen.items.len(), CHECK_ITEMS)]
+    let pictures: Vec<hyprhand.jev.Picture> = if screen.photo is .Some(photo) { [hyprhand.jev.Picture { name: "screen", jpeg: photo.jpeg.clone() }] } else { [] }
+    let answers = hyprhand.jev.ask(hyprhand.jev.account(), hyprhand.jev.Request {
+        state: hyprhand.json.object([("window", title_card(screen.window)), ("screenshot", hyprhand.json.words("screen")), ("screen_items", hyprhand.json.texts(listed))]),
+        questions: [truth("holds", "Looking at `screen` and the listed items, is this true right now: ${std.json.encode(statement)}?")],
+        pictures: pictures,
+    })?
+    let score = answers.truth("holds")?
+    Verdict { word: verdict_word(score), score: score, window: screen.window.id.clone(), millis: answers.millis }
+}
+
+pub fn Verdict.report(v: Verdict, statement: str) -> std.json.Value {
+    hyprhand.json.object([
+        ("statement", hyprhand.json.words(statement)), ("verdict", hyprhand.json.words(v.word)), ("score", hyprhand.json.number(v.score)),
+        ("window", hyprhand.json.words(v.window)), ("ms", hyprhand.json.whole(v.millis)),
+    ])
+}
+
+pub fn wait_for(me: hyprhand.act.Me, condition: str, window: Option<str>, limit_millis: i64, interval_millis: i64) -> std.json.Value
+    needs { Cockpit }
+    fails { hyprhand.Problem }
+{
+    let began = std.sys.Clock.now().to_i64()
+    let checks: i64 = 0
+    let last = "none"
+    while (std.sys.Clock.now().to_i64() - began) / 1_000_000 < limit_millis {
+        me.assert_wanted()?
+        match try judge(me, condition, window) {
+            .Ok(verdict) => {
+                checks += 1
+                if verdict.word == "yes" {
+                    let waited = (std.sys.Clock.now().to_i64() - began) / 1_000_000
+                    return hyprhand.json.with_field(hyprhand.json.with_field(verdict.report(condition), "checks", hyprhand.json.whole(checks)), "waitedMs", hyprhand.json.whole(waited))
+                }
+                last = "${verdict.word} ${std.text.fmt_f64_fixed(verdict.score, 2)}"
+            },
+            .Err(e) => {
+                if e.cause != .NoWindow { fail e }
+                last = "no, ${e.why}"
+            },
+        }
+        let left = limit_millis - (std.sys.Clock.now().to_i64() - began) / 1_000_000
+        pause(std.num.max(0, std.num.min(std.num.min(interval_millis, left), LONGEST_PAUSE)) * 1_000_000)
+    }
+    fail hyprhand.problem("Timed out after $limit_millis ms waiting for ${std.json.encode(condition)} (last: $last)")
+}

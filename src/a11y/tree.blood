@@ -1,0 +1,350 @@
+namespace hyprhand.a11y
+
+@derive(Copy, std.Json)
+pub struct Range { current: f64, min: f64, max: f64 }
+
+@derive(Copy)
+pub struct States { bits: u64 }
+
+pub const ACTIVE: u64 = 1
+pub const SHOWING: u64 = 25
+pub const VISIBLE: u64 = 30
+const EDITABLE: u64 = 7
+const FOCUSABLE: u64 = 11
+const MANAGES_DESCENDANTS: u64 = 31
+
+pub fn States.has(s: States, state: u64) -> bool { (s.bits >> state) & 1 == 1 }
+
+fn States.hidden(s: States) -> bool { s.bits != 0 && !(s.has(SHOWING) && s.has(VISIBLE)) }
+
+pub fn States.shown_names(s: States) -> Vec<str> {
+    let names: Vec<str> = []
+    for (state, name) in [(4u64, "checked"), (EDITABLE, "editable"), (8, "enabled"), (10, "expanded"), (12, "focused"), (20, "pressed"), (23, "selected"), (24, "sensitive")] {
+        if s.has(state) { names.push(name.clone()) }
+    }
+    names
+}
+
+pub fn States.names(s: States) -> Vec<str> {
+    let names: Vec<str> = []
+    for (state, name) in [
+        (1u64, "active"),
+        (35, "animated"),
+        (2, "armed"),
+        (3, "busy"),
+        (41, "checkable"),
+        (4, "checked"),
+        (5, "collapsed"),
+        (6, "defunct"),
+        (7, "editable"),
+        (8, "enabled"),
+        (9, "expandable"),
+        (10, "expanded"),
+        (11, "focusable"),
+        (12, "focused"),
+        (42, "has popup"),
+        (13, "has tooltip"),
+        (14, "horizontal"),
+        (15, "iconified"),
+        (32, "indeterminate"),
+        (0, "invalid"),
+        (36, "invalid entry"),
+        (39u64, "is default"),
+        (31, "manages descendants"),
+        (16, "modal"),
+        (17, "multi line"),
+        (18, "multiselectable"),
+        (19, "opaque"),
+        (20, "pressed"),
+        (43, "read only"),
+        (33, "required"),
+        (21, "resizable"),
+        (22, "selectable"),
+        (38, "selectable text"),
+        (23, "selected"),
+        (24, "sensitive"),
+        (25, "showing"),
+        (26, "single line"),
+        (27, "stale"),
+        (37, "supports autocompletion"),
+        (28, "transient"),
+        (34, "truncated"),
+        (29, "vertical"),
+        (30, "visible"),
+        (40, "visited"),
+    ] { if s.has(state) { names.push(name.clone()) } }
+    names
+}
+
+pub struct Window { id: str, pid: u64, title: str, bounds: hyprhand.Box, xwayland: bool }
+
+@derive(std.Json)
+pub struct Element {
+    id: str
+    role: str
+    name: str
+    path: Vec<u64>
+    bounds: hyprhand.Box
+    interactive: bool
+    @std.Json(omit_empty: true)
+    description: Option<str>
+    @std.Json(omit_empty: true)
+    actions: Vec<str>
+    @std.Json(omit_empty: true)
+    states: Vec<str>
+    @std.Json(omit_empty: true)
+    text: Option<str>
+    @std.Json(omit_empty: true)
+    value: Option<Range>
+    window: str
+    pid: u64
+}
+
+pub struct TopLevel { pid: u64, index: u64, node: Node, title: str, bounds: hyprhand.Box, active: bool }
+
+pub struct Tree { elements: Vec<Element>, accessible_windows: Vec<str>, truncated: bool }
+
+const NODE_BUDGET: u64 = 5000
+const TIME_BUDGET: i64 = 6_000_000_000
+const ELEMENT_LIMIT: u64 = 800
+const CHILD_LIMIT: u64 = 400
+
+fn is_interactive_role(role: str) -> bool {
+    match role {
+        "push button" | "toggle button" | "check box" | "radio button" | "menu item" | "check menu item" | "radio menu item" => true,
+        "menu" | "combo box" | "entry" | "password text" | "text" | "spin button" | "slider" | "scroll bar" | "link" => true,
+        "page tab" | "list item" | "tree item" | "table cell" | "icon" | "toggle" | "switch" | "button" | "editbar" => true,
+        "terminal" | "document web" | "tool bar" | "table row" | "push button menu" => true,
+        _ => false,
+    }
+}
+
+fn holds_text(role: str) -> bool {
+    match role {
+        "entry" | "password text" | "text" | "terminal" | "editbar" | "paragraph" => true,
+        _ => false,
+    }
+}
+
+fn holds_value(role: str) -> bool {
+    match role {
+        "slider" | "spin button" | "scroll bar" | "progress bar" => true,
+        _ => false,
+    }
+}
+
+fn top_levels(app: Node, pid: u64) -> Vec<TopLevel> needs { Desktop } {
+    let found: Vec<TopLevel> = []
+    for index in 0..std.num.min(app.child_count(), CHILD_LIMIT) {
+        let .Some(node) = app.child(index) else { continue }
+        let .Some(bounds) = node.extents() else { continue }
+        if bounds.w <= 1 || bounds.h <= 1 { continue }
+        let states = node.states()
+        if states.bits != 0 && !states.has(SHOWING) && !states.has(VISIBLE) { continue }
+        let title = std.text.lower(node.text_property("Name"))
+        found.push(TopLevel { pid: pid, index: index, node: node, title: title, bounds: bounds, active: states.has(ACTIVE) })
+    }
+    found
+}
+
+fn distance(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+pub fn match_top_level(window: Window, candidates: Vec<TopLevel>) -> Option<u64> {
+    if candidates.len() == 0 { return .None }
+    let title = std.text.lower(window.title.trim())
+    for i in 0..candidates.len() { if title != "" && candidates[i].title == title { return .Some(i) } }
+    if candidates.len() == 1 { return .Some(0) }
+    let sized: Option<u64> = .None
+    for i in 0..candidates.len() {
+        let bounds = candidates[i].bounds
+        if distance(bounds.w, window.bounds.w) > 2 || distance(bounds.h, window.bounds.h) > 2 { continue }
+        if candidates[i].active { return .Some(i) }
+        if sized is .None { sized = .Some(i) }
+    }
+    sized
+}
+
+fn logical_edge(value: i64, root: i64, side: i64) -> i64
+    requires root > 0 && side > 0
+    ensures { edge => edge >= 0 && edge <= side }
+    ensures { edge => value > 0 || edge == 0 }
+    ensures { edge => value < root || edge == side }
+{
+    (std.num.max(0, std.num.min(value, root)).to_f64() * side.to_f64() / root.to_f64()).round().to_i64()
+}
+
+fn visible_bounds(window: hyprhand.Box, root: hyprhand.Box, inside: hyprhand.Box, xwayland: bool) -> Option<hyprhand.Box> {
+    if inside.w <= 0 || inside.h <= 0 || root.w <= 1 || root.h <= 1 || window.w <= 1 || window.h <= 1 { return .None }
+    let source = if xwayland { root } else { window }
+    let left = logical_edge(inside.x, source.w, window.w)
+    let top = logical_edge(inside.y, source.h, window.h)
+    let right = logical_edge(inside.x + inside.w, source.w, window.w)
+    let bottom = logical_edge(inside.y + inside.h, source.h, window.h)
+    if right <= left || bottom <= top { return .None }
+    .Some(hyprhand.Box { x: window.x + left, y: window.y + top, w: right - left, h: bottom - top })
+}
+
+fn describe(node: Node, path: Vec<u64>, window: Window, pid: u64, root: hyprhand.Box, states: States, role: str) -> Option<Element> needs { Desktop } {
+    let .Some(inside) = node.extents() else { return .None }
+    let .Some(bounds) = visible_bounds(window.bounds, root, inside, window.xwayland) else { return .None }
+    let name = node.text_property("Name")
+    let described = node.text_property("Description")
+    let actions: Vec<str> = []
+    for action in node.actions() { if action != "" { actions.push(action.clone()) } }
+    let preferred = false
+    for action in actions { if preferred_actions().contains(std.text.lower(action)) { preferred = true } }
+    let interactive = preferred || is_interactive_role(role) || states.has(FOCUSABLE)
+    if !interactive && name == "" { return .None }
+    let text: Option<str> = if holds_text(role) || states.has(EDITABLE) { node.text() } else { .None }
+    .Some(Element {
+        id: "",
+        role: role.clone(),
+        description: if described == "" || described == name { .None } else { .Some(clip(described, 200)) },
+        name: name,
+        path: path.clone(),
+        bounds: bounds,
+        interactive: interactive,
+        actions: actions,
+        states: states.shown_names(),
+        text: if text is .Some("") { .None } else { text },
+        value: if holds_value(role) { node.range() } else { .None },
+        window: window.id.clone(),
+        pid: pid,
+    })
+}
+
+pub fn clip(text: str, limit: u64) -> str {
+    let count = 0u64
+    for i in 0..text.len() {
+        if text.byte(i) & 0xc0 == 0x80 { continue }
+        if count == limit { return text[0..i].clone() }
+        count += 1
+    }
+    text.clone()
+}
+
+struct Visit { node: Node, path: Vec<u64> }
+
+fn same_element(a: Element, b: Element) -> bool { a.role == b.role && a.name == b.name && a.bounds == b.bounds }
+
+fn walk(window: Window, top: TopLevel, deadline: i64, mut tree: Tree) needs { Desktop, std.sys.Clock } {
+    let stack: Vec<Visit> = [Visit { node: top.node.clone(), path: [top.index] }]
+    let visited = 0u64
+    let described = 0u64
+    while (try stack.pop()) is .Ok(visit) {
+        visited += 1
+        if visited > NODE_BUDGET || described >= ELEMENT_LIMIT || std.sys.Clock.now().to_i64() > deadline {
+            tree.truncated = true
+            return
+        }
+        let inside = visit.path.len() > 1
+        let states = visit.node.states()
+        if inside && states.hidden() { continue }
+        if inside && describe(visit.node, visit.path, window, top.pid, top.bounds, states, visit.node.role()) is .Some(element) {
+            described += 1
+            let known = false
+            for other in tree.elements { if same_element(other, element) { known = true } }
+            if !known { tree.elements.push(element) }
+        }
+        let count = visit.node.child_count()
+        if states.has(MANAGES_DESCENDANTS) && count > 200 { continue }
+        let index = if count > CHILD_LIMIT { CHILD_LIMIT } else { count }
+        while index > 0 {
+            if std.sys.Clock.now().to_i64() > deadline {
+                tree.truncated = true
+                return
+            }
+            index -= 1
+            if visit.node.child(index) is .Some(child) {
+                let path = visit.path.clone()
+                path.push(index)
+                stack.push(Visit { node: child, path: path })
+            }
+        }
+    }
+}
+
+struct App { pid: u64, node: Node, windows: Option<Vec<TopLevel>> }
+
+fn App.top_levels(mut app: App) -> Vec<TopLevel> needs { Desktop } {
+    if app.windows is .Some(known) { return known.clone() }
+    let found = top_levels(app.node, app.pid)
+    app.windows = .Some(found.clone())
+    found
+}
+
+@derive(Copy, Eq)
+enum Kinship { Own, Child, Proxy }
+
+fn kinship(window: Window, windows: Vec<Window>, app: u64, known: Vec<hyprhand.process.Process>) -> Option<Kinship> {
+    if app == window.pid { return .Some(.Own) }
+    for other in windows { if other.pid == app { return .None } }
+    if hyprhand.process.descends_from(app, window.pid, known) { return .Some(.Child) }
+    if hyprhand.process.is_named(app, "xdg-dbus-proxy", known) { .Some(.Proxy) } else { .None }
+}
+
+fn only_titled(window: Window, candidates: Vec<TopLevel>) -> Option<u64> {
+    let title = std.text.lower(window.title.trim())
+    let same = [i for i in 0..candidates.len() if title != "" && candidates[i].title == title]
+    if same.len() == 1 { .Some(same[0]) } else { .None }
+}
+
+fn find_top_level(window: Window, windows: Vec<Window>, mut apps: Vec<App>, known: Vec<hyprhand.process.Process>) -> Option<TopLevel> needs { Desktop } {
+    for kin in [Kinship.Own, .Child, .Proxy] {
+        let candidates: Vec<TopLevel> = []
+        for i in 0..apps.len() {
+            if kinship(window, windows, apps[i].pid, known) != .Some(kin) { continue }
+            for top in apps[i].top_levels() { candidates.push(top.clone()) }
+        }
+        let found = if kin == .Proxy { only_titled(window, candidates) } else { match_top_level(window, candidates) }
+        if found is .Some(i) { return .Some(candidates[i].clone()) }
+    }
+    .None
+}
+
+pub fn unreachable(e: hyprhand.dbus.Error) -> str { "The accessibility bus could not be read: ${e.message()}" }
+
+pub fn count_apps() -> u64 needs { Desktop } fails { hyprhand.dbus.Error } {
+    let desktop = root()
+    let reply = Desktop.call(desktop.peer, desktop.path, PROPERTIES, "Get", [.Str("org.a11y.atspi.Accessible"), .Str("ChildCount")])?
+    let count = if reply.len() == 0 { 0 } else { reply[0].as_i64() ?? 0 }
+    std.num.max(count, 0).to_u64()
+}
+
+fn running_apps() -> Vec<App> needs { Desktop } fails { hyprhand.dbus.Error } {
+    let desktop = root()
+    let apps: Vec<App> = []
+    for i in 0..std.num.min(count_apps()?, CHILD_LIMIT) { if desktop.child(i) is .Some(node) { apps.push(App { pid: node.pid(), node: node, windows: .None }) } }
+    apps
+}
+
+pub fn dump(windows: Vec<Window>) -> Tree needs { Desktop, std.sys.Fs, std.sys.Clock } fails { hyprhand.dbus.Error } {
+    let deadline = std.sys.Clock.now().to_i64() + TIME_BUDGET
+    let apps = running_apps()?
+    let known = hyprhand.process.read_ancestry([app.pid for app in apps])
+    let tree = Tree { elements: [], accessible_windows: [], truncated: false }
+    for window in windows {
+        let .Some(top) = find_top_level(window, windows, mut apps, known) else { continue }
+        tree.accessible_windows.push(window.id.clone())
+        walk(window, top, deadline, mut tree)
+    }
+    let _ = count_apps()?
+    tree
+}
+
+struct Located { top: Node, node: Node }
+
+fn resolve(target: Target) -> Option<Located> needs { Desktop } fails { hyprhand.dbus.Error } {
+    if target.path.len() == 0 { return .None }
+    for app in running_apps()? {
+        if app.pid != target.pid { continue }
+        let .Some(top) = app.node.child(target.path[0]) else { continue }
+        let node: Option<Node> = .Some(top.clone())
+        for i in 1..target.path.len() { node = if node is .Some(parent) { parent.child(target.path[i]) } else { .None } }
+        if node is .Some(found) {
+            if found.role() == target.role && found.text_property("Name") == target.name { return .Some(Located { top: top, node: found }) }
+        }
+    }
+    let _ = count_apps()?
+    .None
+}

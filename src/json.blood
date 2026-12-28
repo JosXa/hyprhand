@@ -1,0 +1,40 @@
+namespace hyprhand.json
+
+pub fn words(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+pub fn whole(number: i64) -> std.json.Value { std.json.Value.from_i64(number) }
+
+pub fn number(value: f64) -> std.json.Value {
+    if value == value.round() && value > -9.0e15 && value < 9.0e15 { std.json.Value.from_i64(value.to_i64()) } else { std.json.Value.from_f64(value) }
+}
+
+pub fn flag(value: bool) -> std.json.Value { .Bool { value: value } }
+
+pub fn list(values: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for value in values { items.push(value.clone()) }
+    .List { items: move items }
+}
+
+pub fn texts(values: Vec<str>) -> std.json.Value { list([words(value) for value in values]) }
+
+pub fn object(fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let out = std.json.object()
+    for (name, value) in fields { out.push(name, value.clone()) }
+    out.finish()
+}
+
+pub fn place(x: i64, y: i64) -> std.json.Value { list([whole(x), whole(y)]) }
+
+pub fn box(b: hyprhand.Box) -> std.json.Value { list([whole(b.x), whole(b.y), whole(b.w), whole(b.h)]) }
+
+pub fn with_field(value: std.json.Value, name: str, extra: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if value is .Object { keys, values } { for i in 0..keys.len() { out.push(keys[i], values[i].clone()) } }
+    out.push(name, extra.clone())
+    out.finish()
+}
+
+pub fn of<T: std.Json>(value: T) -> std.json.Value fails { hyprhand.Problem } {
+    std.json.Value.parse(std.json.encode(value)) catch { e => fail hyprhand.problem("a result could not be written as JSON: $e") }
+}

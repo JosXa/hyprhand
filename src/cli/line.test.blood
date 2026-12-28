@@ -1,0 +1,75 @@
+namespace hyprhand.cli
+
+fn read(argv: Vec<str>) -> Line { parse_line(argv, commands()) }
+
+fn given(key: str, words: Vec<str>) -> Entry { Entry { key: key.clone(), values: [.Some(word.clone()) for word in words] } }
+
+fn prepare(argv: Vec<str>) -> Settings fails { hyprhand.Problem } {
+    let line = read(argv)
+    let .Some(command) = find_command(commands(), line.name) else { fail hyprhand.problem("no such command") }
+    settings(command, line.input)?
+}
+
+fn complaint(argv: Vec<str>) -> str {
+    match try prepare(argv) { .Ok(_) => "", .Err(e) => e.why.clone() }
+}
+
+test "words after switches stay positional and the last positional takes the rest" {
+    let line = read(["--agent", "calc", "type", "--stay", "hello", "world", "--submit"])
+    assert line.name == "type"
+    assert line.agent == .Some("calc")
+    assert !line.json && !line.help
+    assert values_for(line.input, "text") == [.Some("hello world")]
+    assert values_for(line.input, "stay") == [.None]
+    assert values_for(line.input, "submit") == [.None]
+    assert read(["click", "e3", "--stay", "false", "--in", "kcalc"]).input == [given("stay", ["false"]), given("in", ["kcalc"]), given("target", ["e3"])]
+    assert read(["key", "ctrl+a", "BackSpace", "--to", "w1"]).input == [given("to", ["w1"]), given("keys", ["ctrl+a", "BackSpace"])]
+    assert read(["do", "go", "--input", "a", "--input", "b=c"]).input == [given("input", ["a", "b=c"]), given("goal", ["go"])]
+    assert read(["type", "--into=e1", "--", "--submit", "a"]).input == [given("into", ["e1"]), given("text", ["--submit a"])]
+    let json = read(["--json", "observe"])
+    assert json.name == "observe" && json.json
+    assert read(["help", "click"]).help
+}
+
+test "settings are typed, defaulted and complete" {
+    let click = prepare(["click", "e3", "--stay", "false", "--min-confidence", "0.6"])?
+    assert click.text("target") == .Some("e3")
+    assert click.number("min-confidence") == .Some(0.6)
+    assert click.text("button") == .Some("left")
+    assert !click.flag("stay")
+    assert click.text("label") is .None
+    assert prepare(["click", "e3", "--stay"])?.flag("stay")
+    assert prepare(["scroll"])?.text("direction") == .Some("down")
+    assert prepare(["key", "a", "b"])?.list("keys") == ["a", "b"]
+    assert complaint(["type"]) == "Missing <text>"
+    assert complaint(["drag", "--from", "e1"]) == "Missing --to"
+    assert complaint(["scroll", "--amount", "lots"]) == "--amount must be a number, got \"lots\""
+    assert complaint(["click", "--label"]) == "--label needs a value"
+}
+
+test "help names required arguments and defaults" {
+    let .Some(scroll) = find_command(commands(), "scroll") else { assert false; return }
+    let .Some(type_command) = find_command(commands(), "type") else { assert false; return }
+    assert std.text.contains(scroll.help(), "hyprhand scroll [direction]")
+    assert std.text.contains(scroll.help(), "--amount         Wheel notches (default 3, number)")
+    assert std.text.contains(type_command.help(), "hyprhand type <text>")
+    assert std.text.contains(overview(commands()), "  click [target]                     Click an element")
+}
+
+test "every positional argument has an option of the same name" {
+    for command in commands() {
+        for key in command.positional { assert command.option(key) is .Some(_) }
+    }
+}
+
+test "an optional argument left blank counts as not given" {
+    for command in commands() {
+        let filled: Vec<Entry> = [given(spec.name, [if spec.kind == .Number { "1" } else { "x" }]) for spec in command.options if spec.required]
+        let blank = filled.clone()
+        for spec in command.options { if !spec.required { blank.push(given(spec.name, [""])) } }
+        let without = settings(command, filled)?
+        let with = settings(command, blank)?
+        assert with.names == without.names
+        assert with.values == without.values
+    }
+}

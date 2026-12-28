@@ -1,0 +1,23 @@
+namespace hyprhand
+
+@derive(Copy, Eq, Show)
+pub struct Box { x: i64, y: i64, w: i64, h: i64 }
+
+pub fn Box.center(b: Box) -> (i64, i64) { (b.x + b.w / 2, b.y + b.h / 2) }
+
+pub fn Box.contains(b: Box, x: i64, y: i64) -> bool { x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h }
+
+impl std.Json for Box {
+    fn to_json(b: Self, mut out: [u8], mut at: u64) {
+        let sides: Vec<i64> = [b.x, b.y, b.w, b.h]
+        std.Json.to_json(sides, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Box fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Box fails { std.json.Bad } {
+        let start = at
+        let sides: Vec<i64> = std.Json.from_json_at(bytes, mut at, depth)?
+        if sides.len() != 4 { fail std.json.Bad { at: start, field: .None, expected: "[x, y, width, height]", found: std.json.Token.Missing } }
+        Box { x: sides[0], y: sides[1], w: sides[2], h: sides[3] }
+    }
+    fn absent() -> Box fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "[x, y, width, height]", found: std.json.Token.Missing } }
+}

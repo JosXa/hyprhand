@@ -1,0 +1,104 @@
+namespace hyprhand.session
+
+pub struct Instance { signature: str, pid: u64, started: i64, display: str }
+
+pub struct Session {
+    runtime: str
+    signature: str
+    display: str
+    nested: bool
+    uid: u32
+    bus: str
+    environment: Vec<str>
+}
+
+pub fn Session.state_dir(s: Session) -> str {
+    if !s.nested { return "${s.runtime}/hyprhand" }
+    let parts = std.text.split(s.display, "/")
+    "${s.runtime}/hyprhand/${parts[parts.len() - 1]}"
+}
+
+pub fn Session.command_socket(s: Session) -> str { "${s.runtime}/hypr/${s.signature}/.socket.sock" }
+
+pub fn Session.event_socket(s: Session) -> str { "${s.runtime}/hypr/${s.signature}/.socket2.sock" }
+
+pub fn Session.display_socket(s: Session) -> str { if s.display.starts_with("/") { s.display.clone() } else { "${s.runtime}/${s.display}" } }
+
+fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "" } }
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
+
+fn current_uid() -> u32 needs { std.sys.Fs } {
+    for line in std.text.split(read("/proc/self/status"), "\n") {
+        if line.starts_with("Uid:") {
+            let words = std.text.split_whitespace(line)
+            if words.len() > 1 { return (std.text.parse_i64(words[1]) ?? 0).to_u32() }
+        }
+    }
+    0
+}
+
+fn runs_inside_another(pid: u64, instances: Vec<Instance>, known: Vec<hyprhand.process.Process>) -> bool {
+    for i in instances { if i.pid != pid && hyprhand.process.descends_from(pid, i.pid, known) { return true } }
+    false
+}
+
+pub fn list_instances(runtime: str) -> Vec<Instance> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("$runtime/hypr") catch { _ => return [] }
+    let found: Vec<Instance> = []
+    for entry in entries {
+        let lines = std.text.split(read("$runtime/hypr/${entry.name}/hyprland.lock"), "\n")
+        if lines.len() < 2 { continue }
+        let pid = (std.text.parse_i64(lines[0]) ?? 0).to_u64()
+        if pid == 0 || !exists("/proc/$pid") { continue }
+        let parts = std.text.split(entry.name, "_")
+        let started = if parts.len() == 3 { std.text.parse_i64(parts[1]) ?? 0 } else { 0 }
+        found.push(Instance { signature: entry.name.clone(), pid: pid, started: started, display: lines[1].clone() })
+    }
+    found
+}
+
+pub fn host_instance(instances: Vec<Instance>, known: Vec<hyprhand.process.Process>) -> Option<Instance> {
+    let newest: Option<Instance> = .None
+    for i in instances {
+        if runs_inside_another(i.pid, instances, known) { continue }
+        let later = if newest is .Some(n) { i.started > n.started } else { true }
+        if later { newest = .Some(i.clone()) }
+    }
+    newest
+}
+
+pub fn open_session() -> Session needs { std.sys.Env, std.sys.Fs } fails { hyprhand.Problem } {
+    let uid = current_uid()
+    let runtime = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/run/user/$uid"
+    let instances = list_instances(runtime)
+    let known = hyprhand.process.read_ancestry([i.pid for i in instances])
+    let host = host_instance(instances, known)
+    let signature = std.sys.Env.var_non_empty("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
+    if signature == "" || !exists("$runtime/hypr/$signature/.socket.sock") {
+        let .Some(h) = host else { fail hyprhand.problem("No running Hyprland session was found in $runtime/hypr") }
+        signature = h.signature.clone()
+    }
+    let nested = false
+    let display = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? ""
+    for i in instances {
+        if i.signature != signature { continue }
+        nested = runs_inside_another(i.pid, instances, known)
+        display = i.display.clone()
+    }
+    let bus = std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=$runtime/bus"
+    let settings: Vec<(str, str)> = [
+        ("XDG_RUNTIME_DIR", runtime.clone()), ("HYPRLAND_INSTANCE_SIGNATURE", signature.clone()), ("WAYLAND_DISPLAY", display.clone()), ("DBUS_SESSION_BUS_ADDRESS", bus.clone()),
+        ("XDG_SESSION_TYPE", std.sys.Env.var_non_empty("XDG_SESSION_TYPE") ?? "wayland"),
+        ("XDG_CURRENT_DESKTOP", std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "Hyprland"),
+    ]
+    let ydotool = "$runtime/.ydotool_socket"
+    if std.sys.Env.var_non_empty("YDOTOOL_SOCKET") is .None && exists(ydotool) { settings.push(("YDOTOOL_SOCKET", ydotool)) }
+    let environment = ["$name=$value" for (name, value) in settings]
+    for (name, value) in std.sys.Env.vars() {
+        let replaced = false
+        for (known, _) in settings { if known == name { replaced = true } }
+        if !replaced { environment.push("$name=$value") }
+    }
+    Session { runtime: runtime, signature: signature, display: display, nested: nested, uid: uid, bus: bus, environment: environment }
+}

@@ -1,0 +1,14 @@
+namespace hyprhand
+
+@derive(Copy, Eq, Show)
+pub enum Cause { Other, NeverRan, NoWindow }
+
+pub struct Problem { why: str, cause: Cause }
+
+pub fn problem(why: str) -> Problem { Problem { why: why.clone(), cause: .Other } }
+
+pub fn never_ran(why: str) -> Problem { Problem { why: why.clone(), cause: .NeverRan } }
+
+pub fn no_window(why: str) -> Problem { Problem { why: why.clone(), cause: .NoWindow } }
+
+impl std.Show for Problem { fn show(p: Self, mut out: str) { out.push(p.why) } }

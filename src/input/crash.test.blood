@@ -1,0 +1,332 @@
+namespace hyprhand.input
+
+@derive(Copy, Eq)
+enum Doom { Never, Glitch, Crash }
+
+struct Real {
+    x: i64
+    y: i64
+    original: i64
+    follow: i64
+    buttons: Vec<u64>
+    keys: Vec<u64>
+    presses: u64
+    unrecorded: bool
+    exposed: bool
+    astray: bool
+    tangled: bool
+    missing: bool
+    doom: Doom
+    remaining: u64
+    applied: bool
+    dead: bool
+}
+
+@derive(Copy, Eq)
+enum Step { Works, WorksUnheard, Fails }
+
+shareable service Lab {
+    fn step() -> Step;
+    fn change(edit: |mut Real| -> ());
+    fn look() -> Real;
+}
+
+fn take_step(mut r: Real) -> Step {
+    if r.dead { return .Fails }
+    if r.doom == .Never { return .Works }
+    if r.remaining > 0 { r.remaining -= 1; return .Works }
+    if r.doom == .Crash { r.dead = true }
+    r.doom = .Never
+    if r.applied { .WorksUnheard } else { .Fails }
+}
+
+fn bench(follow: i64) -> std.sync.Shared<std.sync.Mutex<Real>> {
+    std.sync.Shared.new_mutex<Real>(Real { x: 5, y: 6, original: follow, follow: follow, buttons: [], keys: [], presses: 0, unrecorded: false, exposed: false, astray: false, tangled: false, missing: false, doom: .Never, remaining: 0, applied: false, dead: false })
+}
+
+layer Lab.Table(follow: i64): Lab {
+    let state: std.sync.Shared<std.sync.Mutex<Real>> = bench(follow)
+    fn step() -> Step { std.sync.Shared.with_mutex<Real, Step>(state, |mut r: Real| { take_step(mut r) }) }
+    fn change(edit: |mut Real| -> ()) { std.sync.Shared.with_mutex<Real, ()>(state, |mut r: Real| { edit(mut r) }) }
+    fn look() -> Real { std.sync.Shared.with_mutex<Real, Real>(state, |mut r: Real| { r.clone() }) }
+}
+
+fn recorded() -> bool needs { Lab, std.sys.Fs } {
+    let r = Lab.look()
+    let debt = desk().debt() catch { _ => return false }
+    if r.follow != r.original && !debt.hover { return false }
+    for button in r.buttons { if !debt.buttons.contains(button) { return false } }
+    for key in r.keys { if !debt.keys.contains(key) { return false } }
+    true
+}
+
+fn attempt(edit: |mut Real| -> ()) needs { Lab, std.sys.Fs } fails { hyprhand.Problem } {
+    let step = Lab.step()
+    if step != .Fails {
+        Lab.change(edit)
+        if !recorded() { Lab.change(|mut r: Real| { r.unrecorded = true }) }
+    }
+    if step != .Works { fail hyprhand.problem("no answer") }
+}
+
+fn answer(request: str) -> str needs { Lab, std.sys.Fs } fails { hyprhand.Problem } {
+    if request == "j/getoption input:follow_mouse" { return "{\"int\": ${Lab.look().follow}}" }
+    if request == "j/cursorpos" { return "{\"x\": ${Lab.look().x}, \"y\": ${Lab.look().y}}" }
+    if request == "j/activewindow" { return "{\"address\": \"0xaa\"}" }
+    if request.starts_with("j/") { return "{}" }
+    if request.starts_with("/repl") { return "" }
+    if request.starts_with("/eval") {
+        let value: i64 = if std.text.contains(request, "follow_mouse = 0") { 0 } else { if std.text.contains(request, "follow_mouse = 2") { 2 } else { 1 } }
+        attempt(|mut r: Real| { r.follow = value })?
+        return "ok"
+    }
+    attempt(|mut r: Real| {})?
+    "ok"
+}
+
+layer hyprhand.hypr.Compositor.Bench: hyprhand.hypr.Compositor needs { Lab, std.sys.Fs } {
+    fn ask(request: str) -> str fails { hyprhand.Problem } { answer(request)? }
+}
+
+fn hold(mut held: Vec<u64>, codes: Vec<u64>, down: bool) {
+    held.retain({ c => !codes.contains(c) })
+    if down { for c in codes { held.push(c) } }
+}
+
+fn change_held(mut r: Real, held: Held, down: bool) {
+    match held { .Buttons { codes } => hold(mut r.buttons, codes, down), .Keys { codes } => hold(mut r.keys, codes, down) }
+}
+
+fn handle(mut r: Real, stroke: Stroke) {
+    if stroke is .Up { held } { return change_held(mut r, held, false) }
+    if r.follow == 1 { r.exposed = true }
+    if r.follow == 0 && stroke is .Wheel { .. } { r.astray = true }
+    if r.buttons.len() + r.keys.len() > 0 { r.tangled = true }
+    match stroke {
+        .Down { held } => change_held(mut r, held, true),
+        _ => r.presses += 1,
+    }
+}
+
+layer Hands.Bench: Hands needs { Lab, std.sys.Fs } {
+    fn move_to(lease: Lease, x: i64, y: i64) fails { hyprhand.Problem } {
+        attempt(|mut r: Real| { r.x = x; r.y = y })?
+    }
+    fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem } {
+        if Lab.look().missing { fail hyprhand.never_ran("no ydotool") }
+        attempt(|mut r: Real| { handle(mut r, stroke) })?
+    }
+    fn type_text(lease: Lease, text: str, window: str) fails { hyprhand.Problem } { attempt(|mut r: Real| {})? }
+}
+
+fn disk_step(path: str) -> bool needs { Lab } fails { std.sys.IoError } {
+    match Lab.step() { .Works => true, .WorksUnheard => false, .Fails => fail std.sys.io_of(std.os.EIO, path) }
+}
+
+fn lost(path: str) -> std.sys.IoError { std.sys.io_of(std.os.EIO, path) }
+
+fn rename_step(from: std.path.OsPath, to: std.path.OsPath) needs { std.sys.Fs, Lab } fails { std.sys.IoError } {
+    let heard = disk_step("rename")?
+    std.sys.Fs.rename_os(from, to)?
+    if !heard { fail lost("rename") }
+}
+
+fn remove_step(path: str) needs { std.sys.Fs, Lab } fails { std.sys.IoError } {
+    let heard = disk_step(path)?
+    std.sys.Fs.remove_tree(path)?
+    if !heard { fail lost(path) }
+}
+
+fn read_step(path: str) -> str needs { std.sys.Fs, Lab } fails { std.sys.IoError, std.Malformed } {
+    if !disk_step(path)? { fail lost(path) }
+    std.sys.Fs.read_text(path)?
+}
+
+fn write_step(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Fs, Lab } fails { std.sys.IoError } {
+    let heard = disk_step("write")?
+    std.sys.Fs.write_all(fd, bytes)?
+    if !heard { fail lost("write") }
+}
+
+layer BenchDisk: std.sys.Fs needs { std.sys.Fs, Lab } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { rename_step(from, to)? }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { read_step(path)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { remove_step(path)? }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { write_step(fd, bytes)? }
+    ..
+}
+
+fn desk() -> Desk { Desk { directory: "/run", signature: "here", nested: false, restores: true } }
+
+fn point(x: i64, y: i64) -> hyprhand.target.Aim { hyprhand.target.at_point(x.to_f64(), y.to_f64(), .None, []) }
+
+fn drag_then_press(lease: Lease) needs { std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.a11y.Desktop, Hands } fails { hyprhand.Problem } {
+    let _ = lease.drag(point(0, 0), point(30, 0), .Right, 16) { _, _ => () }?
+    lease.press_physical_keys([[29, 46]], "0xaa", 80)?
+}
+
+fn drag_and_press() -> bool needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.a11y.Desktop, Hands } {
+    let d = desk()
+    let done = try d.with_real_input(Grip { window: .None, stay: false, keyboard: false }) { lease => try drag_then_press(lease) }
+    done is .Ok(_)
+}
+
+fn click_once() -> bool needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.a11y.Desktop, Hands } {
+    let d = desk()
+    let done = try d.with_real_input(Grip { window: .None, stay: false, keyboard: false }) { lease => try lease.click(point(3, 4), .Left, 1) }
+    done is .Ok(_)
+}
+
+fn arm(doom: Doom, remaining: u64, applied: bool) needs { Lab } {
+    Lab.change(|mut r: Real| { r.doom = doom; r.remaining = remaining; r.applied = applied; r.dead = false })
+}
+
+fn is_clean(follow: i64) -> bool needs { Lab, std.sys.Fs } {
+    let r = Lab.look()
+    r.follow == follow && r.buttons.len() == 0 && r.keys.len() == 0 && !r.unrecorded && !r.exposed && !r.tangled && !(std.sys.Fs.exists(desk().debt_path()) catch { _ => true })
+}
+
+fn strike(doom: Doom, n: u64, applied: bool) -> bool needs { Lab, std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.a11y.Desktop, Hands } {
+    arm(doom, n, applied)
+    let _ = drag_and_press()
+    Lab.look().doom == .Never
+}
+
+const FLAGS: [bool; 2] = [false, true]
+
+test "input leaves nothing held down and hover focus as it was" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            assert drag_and_press()
+            assert is_clean(1)
+            assert Lab.look().presses == 0
+        }
+    }
+}
+
+test "the wheel turns over the window under the pointer, not the focused one" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            let _ = desk().with_real_input(Grip { window: .None, stay: false, keyboard: false }) { lease => try lease.scroll(point(5, 6), Notch { across: 0, along: -1 }, 3) }?
+            assert Lab.look().presses == 3
+            assert !Lab.look().astray
+            assert is_clean(1)
+        }
+    }
+}
+
+test "a hover setting the user chose is left alone" {
+    provide { Lab.Table(2), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            assert drag_and_press()
+            assert is_clean(2)
+        }
+    }
+}
+
+fn survives_two_failures(second: Doom, applied_second: bool) needs { Lab, std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.a11y.Desktop, Hands, std.test.Asserts } {
+    let left_something: u64 = 0
+    for applied in FLAGS {
+        let n: u64 = 0
+        while strike(.Crash, n, applied) {
+            if !is_clean(1) { left_something += 1 }
+            let m: u64 = 0
+            while strike(second, m, applied_second) {
+                arm(.Never, 0, false)
+                assert click_once()
+                assert is_clean(1)
+                let _ = strike(.Crash, n, applied)
+                m += 1
+            }
+            arm(.Never, 0, false)
+            assert is_clean(1)
+            n += 1
+        }
+        arm(.Never, 0, false)
+        assert n > 15
+    }
+    assert left_something > 10
+}
+
+test "the next run repairs what a crash left, even after a second crash before a step" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            survives_two_failures(.Crash, false)
+        }
+    }
+}
+
+test "the next run repairs what a crash left, even after a second crash behind a step" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            survives_two_failures(.Crash, true)
+        }
+    }
+}
+
+test "the next run repairs what a crash left, even after a step that failed" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            survives_two_failures(.Glitch, false)
+        }
+    }
+}
+
+test "the next run repairs what a crash left, even after a step that worked unheard" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            survives_two_failures(.Glitch, true)
+        }
+    }
+}
+
+test "one failed step is repaired by the end of the next run" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            for applied in FLAGS {
+                let n: u64 = 0
+                while strike(.Glitch, n, applied) {
+                    assert click_once()
+                    assert is_clean(1)
+                    n += 1
+                }
+                arm(.Never, 0, false)
+                assert n > 15
+            }
+        }
+    }
+}
+
+test "a tool that never ran leaves no note that would block later input" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            Lab.change(|mut r: Real| { r.missing = true })
+            assert !drag_and_press()
+            assert is_clean(1)
+        }
+    }
+}
+
+test "an unreadable note blocks input until someone has looked at it" {
+    provide { Lab.Table(1), std.sys.MemFs, std.sys.Clock.Test, hyprhand.a11y.Desktop.Notes, hyprhand.hypr.Compositor.Bench, Hands.Bench } {
+        provide { BenchDisk, Hands.Noted(desk()) } {
+            std.sys.Fs.make_dir_all("/run")?
+            std.sys.Fs.write_atomic(desk().debt_path(), "{\"hover\": tr")?
+            assert !click_once()
+            assert Lab.look().presses == 0
+            assert Lab.look().follow == 1
+            std.sys.Fs.remove_tree(desk().debt_path())?
+            assert click_once()
+            assert is_clean(1)
+        }
+    }
+}

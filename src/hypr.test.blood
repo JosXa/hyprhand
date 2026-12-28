@@ -1,0 +1,48 @@
+namespace hyprhand.hypr
+
+layer Compositor.Scratchpad: Compositor needs {} {
+    fn ask(request: str) -> str fails { hyprhand.Problem } { scratchpad_answer(request) }
+}
+
+fn scratchpad_answer(request: str) -> str {
+    match request {
+        "j/monitors" => r##"[{"activeWorkspace":{"name":"work"},"specialWorkspace":{"name":"special:pad"}}]"##.clone(),
+        "j/activewindow" => "{}".clone(),
+        _ => r##"[
+            {"address":"0xaaaa0001","mapped":true,"class":"open","at":[0,0],"size":[9,9],"workspace":{"name":"special:pad"}},
+            {"address":"0xaaaa0002","mapped":true,"class":"shut","at":[0,0],"size":[9,9],"workspace":{"name":"special:chats"}},
+            {"address":"0xaaaa0003","mapped":true,"class":"named","at":[0,0],"size":[9,9],"workspace":{"name":"work"}},
+            {"address":"0xaaaa0004","mapped":true,"class":"away","at":[0,0],"size":[9,9],"workspace":{"id":4,"name":"4"}}
+        ]"##.clone(),
+    }
+}
+
+test "windows on an open scratchpad or a named workspace are visible" {
+    provide { Compositor.Scratchpad } {
+        assert [w.app.clone() for w in list_windows(false)?] == ["open", "named"]
+        assert list_windows(true)?.len() == 4
+    }
+}
+
+fn window(id: str, app: str, title: str, visible: bool) -> Window {
+    Window {
+        id: id.clone(), address: "0x$id", app: app.clone(), title: title.clone(), pid: 1, bounds: hyprhand.Box { x: 0, y: 0, w: 9, h: 9 },
+        workspace: "1", workspace_id: .Some(1), floating: false, pinned: false, visible: visible, focused: false, xwayland: false, focus_rank: 0,
+    }
+}
+
+fn found(needle: str) -> str fails { hyprhand.Problem } {
+    let windows: Vec<Window> = [window("w0001", "kitty", "Mail draft", true), window("w0002", "thunderbird", "Mail", false), window("w0003", "Thunderbird", "Write: Hi (2)", true)]
+    if find_window(needle, windows)? is .Some(w) { w.id } else { "none" }
+}
+
+test "a window is found by id, address, app and only then by pattern, visible ones first" {
+    assert found("w0002")? == "w0002"
+    assert found("0xw0002")? == "w0002"
+    assert found("address:0xw0001")? == "w0001"
+    assert found("thunderbird")? == "w0003"
+    assert found("mail")? == "w0001"
+    assert found("^mail$")? == "w0002"
+    assert found("nothing")? == "none"
+    assert (try found("(")) is .Err(_)
+}

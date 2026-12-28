@@ -1,0 +1,10 @@
+namespace hyprhand.agent
+
+test "a blank agent name means the default agent" {
+    provide { std.sys.Env.Test } {
+        assert identify(.Some(""), "/run").name == identify(.None, "/run").name
+        std.sys.Env.Test.set("HYPRHAND_AGENT", "Ada")
+        assert identify(.Some(""), "/run").name == "Ada"
+        assert identify(.Some("Grace"), "/run").name == "Grace"
+    }
+}

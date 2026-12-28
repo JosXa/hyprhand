@@ -1,0 +1,156 @@
+namespace hyprhand.cursors
+
+const LONGEST_LINE: u64 = 65536
+const WAYLAND: u64 = 0
+const LISTENER: u64 = 1
+
+linear struct Client {
+    id: u64
+    fd: std.os.Fd
+    inbox: std.bytes.Bytes
+    closed: bool
+}
+
+linear struct Daemon {
+    overlay: Overlay
+    listener: std.os.Fd
+    poller: std.sys.Poller
+    clients: Vec<Client>
+    host: Host
+    next_id: u64
+}
+
+pub fn socket_path(directory: str) -> str { "$directory/overlay.sock" }
+
+fn Client.reply(mut c: Client, reply: Reply) needs { std.sys.Net } {
+    std.sys.Net.send(c.fd, "${std.json.encode(reply)}\n") catch { _ => c.closed = true }
+}
+
+fn Client.read(mut c: Client) needs { std.sys.Net } {
+    let count = std.sys.Net.recv_upto(c.fd, mut c.inbox, 4096) catch {
+        e => if e.kind == .WouldBlock { return } else { 0 }
+    }
+    if count == 0 || c.inbox.len() > LONGEST_LINE { c.closed = true }
+}
+
+fn Client.line(mut c: Client) -> Option<str> {
+    let bytes = std.bytes.Bytes.view_of(c.inbox)
+    for i in 0..bytes.len() {
+        if bytes[i] != 10 { continue }
+        let text = std.text.from_utf8_lossy(bytes[0..i])
+        c.inbox.consume(i + 1)
+        return .Some(text)
+    }
+    .None
+}
+
+fn Daemon.deliver(mut d: Daemon, letters: Vec<Letter>) needs { std.sys.Net } {
+    for letter in letters {
+        for i in 0..d.clients.len() { if d.clients[i].id == letter.to { d.clients[i].reply(letter.reply) } }
+    }
+}
+
+fn Daemon.act_on(mut d: Daemon, heard: Heard) needs { std.sys.Net } {
+    if heard.redraw { d.overlay.redraw() }
+    d.deliver(heard.letters)
+}
+
+fn Daemon.admit(mut d: Daemon) needs { std.sys.Net, std.sys.Poll } {
+    let fd = std.sys.Net.accept_nonblocking(d.listener) catch { _ => return }
+    let id = d.next_id
+    d.next_id += 1
+    match try std.sys.Poll.register_fd(mut d.poller, fd.borrow(), std.sys.Token { raw: id }, std.sys.Interest.of(.Readable)) {
+        .Ok(_) => {
+            d.host.join(id)
+            d.clients.push_linear(Client { id: id, fd: move fd, inbox: std.bytes.Bytes.new(), closed: false })
+        },
+        .Err(_) => hang_up(move fd),
+    }
+}
+
+fn hang_up(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close(move fd) catch { _ => {} } }
+
+fn drop_client(move client: Client) needs { std.sys.Net } {
+    let Client { fd, id: _, inbox: _, closed: _ } = move client
+    hang_up(move fd)
+}
+
+fn Daemon.sweep(mut d: Daemon) needs { std.sys.Net, std.sys.Poll } {
+    let clients = std.mem.replace(mut d.clients, move Vec.new_linear<Client>())
+    Vec.drain_with(move clients) { move client =>
+        if client.closed {
+            std.sys.Poll.deregister_fd(mut d.poller, client.fd.borrow()) catch { _ => {} }
+            d.host.leave(client.id)
+            drop_client(move client)
+        } else {
+            d.clients.push_linear(move client)
+        }
+    }
+}
+
+fn Daemon.run(mut d: Daemon)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.wayland.Kernel, std.Unsafe }
+    fails { hyprhand.wayland.Error }
+{
+    std.sys.Poll.register_fd(mut d.poller, d.overlay.socket(), std.sys.Token { raw: WAYLAND }, std.sys.Interest.of(.Readable)) catch { e => fail .Io(e) }
+    std.sys.Poll.register_fd(mut d.poller, d.listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable)) catch { e => fail .Io(e) }
+    let events: Vec<std.sys.PollEvent> = []
+    while !d.host.quitting {
+        d.sweep()
+        let now = std.sys.Clock.now().to_i64()
+        d.act_on(d.host.turn(now))
+        d.overlay.draw(d.host.stage, d.host.visible, now)?
+        d.deliver(d.host.confirm(d.overlay.is_settled(), now))
+        d.sweep()
+        if d.host.is_over(now) { return }
+        std.sys.Poll.wait(mut d.poller, mut events, .Some(std.num.max(d.host.wake(now) - now, 0).to_u64())) catch { e => fail .Io(e) }
+        for event in events {
+            if event.token.raw == WAYLAND { d.overlay.receive()? }
+            if event.token.raw == LISTENER { d.admit() }
+            for i in 0..d.clients.len() {
+                if d.clients[i].id != event.token.raw { continue }
+                d.clients[i].read()
+                while d.clients[i].line() is .Some(line) { d.act_on(d.host.hear(event.token.raw, line, std.sys.Clock.now().to_i64())) }
+            }
+        }
+    }
+}
+fn open_door(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(path)?
+    std.sys.Unix.listen_with_mode(path, 32, 384)?
+}
+
+pub fn serve(directory: str, display: str)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, hyprhand.wayland.Kernel, std.Unsafe }
+    fails { hyprhand.wayland.Error, std.sys.IoError }
+{
+    let path = socket_path(directory)
+    let lock = std.sys.Fs.lock_path_within(path, std.time.seconds(1)) catch {
+        e => if e.kind == .TimedOut { return } else { fail e }
+    }
+    defer { std.sys.Fs.Lock.release(move lock) }
+    let poller = std.sys.Poll.open()?
+    let overlay = open_overlay(display, move painter(move hyprhand.drawing.find_font()), 5_000_000_000)?
+    let listener = match try open_door(path) {
+        .Ok(door) => move door,
+        .Err(e) => {
+            Overlay.close(move overlay)
+            fail e
+        },
+    }
+    let d = Daemon {
+        overlay: move overlay, listener: move listener, poller: move poller, clients: Vec.new_linear<Client>(),
+        host: host(std.sys.Clock.now().to_i64()), next_id: 2,
+    }
+    let outcome = try d.run()
+    let Daemon { overlay: screen, listener: door, poller: queue, clients, host: _, next_id: _ } = move d
+    std.sys.Fs.remove_tree(path) catch { _ => {} }
+    hang_up(move door)
+    Vec.drain_with(move clients) { move client => drop_client(move client) }
+    std.sys.Poll.close(mut queue) catch { _ => {} }
+    Overlay.close(move screen)
+    match outcome {
+        .Ok(_) => {},
+        .Err(e) => fail e,
+    }
+}

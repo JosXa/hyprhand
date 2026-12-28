@@ -1,0 +1,8 @@
+namespace hyprhand.target
+
+test "a target is an element, a point or a window" {
+    assert parse_reference("e12")? == .Element("e12")
+    assert parse_reference(" 10, -4.5 ")? == .Point { x: 10.0, y: -4.5 }
+    for window in ["w3f2a", "e", "e1x", "kitty", "1,2,3", "1,", "1,2x", "1.,2", "nan,1"] { assert parse_reference(window)? == .Window(window.clone()) }
+    assert (try parse_reference("")) is .Err(_)
+}

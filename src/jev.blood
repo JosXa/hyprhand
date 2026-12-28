@@ -1,0 +1,151 @@
+namespace hyprhand.jev
+
+const PATIENCE_MILLIS: u64 = 20_000
+const TRIES: u64 = 3
+const HOME: str = "https://api.typesafe.ai/v1/systemone"
+
+pub struct Account { key: Option<str>, url: str, model: str }
+
+pub struct Criterion { key: str, about: str }
+
+pub enum Question {
+    Choice { instructions: str, criteria: Vec<Criterion> }
+    Truth { instructions: str }
+    Spot { instructions: str }
+}
+
+pub struct Asked { name: str, question: Question }
+
+pub struct Picture { name: str, jpeg: Vec<u8> }
+
+pub struct Request { state: std.json.Value, questions: Vec<Asked>, pictures: Vec<Picture> }
+
+pub struct Pick { choice: str, confidence: f64, runners: Vec<(str, f64)> }
+
+pub struct Marked { edges: hyprhand.capture.Edges, confidence: f64 }
+
+pub struct Answers { body: std.json.Value, tokens: i64, millis: i64 }
+
+pub fn account() -> Account needs { std.sys.Env } {
+    Account {
+        key: std.sys.Env.var_non_empty("TYPESAFE_API_KEY"),
+        url: std.sys.Env.var_non_empty("TYPESAFE_API_URL") ?? HOME.clone(),
+        model: std.sys.Env.var_non_empty("HYPRHAND_JEV_MODEL") ?? "jev-latest",
+    }
+}
+
+fn question_value(question: Question) -> std.json.Value {
+    match question {
+        .Choice { instructions, criteria } => {
+            let options = hyprhand.json.object([(c.key.clone(), hyprhand.json.words(c.about)) for c in criteria])
+            hyprhand.json.object([("type", hyprhand.json.words("choice")), ("instructions", hyprhand.json.words(instructions)), ("criteria", options)])
+        },
+        .Truth { instructions } => hyprhand.json.object([("type", hyprhand.json.words("noul")), ("instructions", hyprhand.json.words(instructions))]),
+        .Spot { instructions } => hyprhand.json.object([("type", hyprhand.json.words("box")), ("instructions", hyprhand.json.words(instructions))]),
+    }
+}
+
+pub fn encode(request: Request, model: str) -> str {
+    let fields: Vec<(str, std.json.Value)> = [
+        ("model", hyprhand.json.words(model)),
+        ("state", request.state.clone()),
+        ("questions", hyprhand.json.object([(asked.name.clone(), question_value(asked.question)) for asked in request.questions])),
+    ]
+    if request.pictures.len() > 0 {
+        let assets = [(p.name.clone(), hyprhand.json.object([("type", hyprhand.json.words("image")), ("part", hyprhand.json.words(p.name))])) for p in request.pictures]
+        fields.push(("assets", hyprhand.json.object(assets)))
+    }
+    std.json.Value.encode(hyprhand.json.object(fields))
+}
+
+pub struct Form { boundary: str, body: Vec<u8> }
+
+pub fn form(json: str, pictures: Vec<Picture>) -> Form {
+    let hash = std.crypto.Sha1.new()
+    hash.update(json)
+    for p in pictures { hash.update(p.jpeg) }
+    let boundary = "hyprhand-"
+    for byte in hash.finish() { boundary.push(std.text.fmt_hex_u64(byte.to_u64(), 2)) }
+    let body = std.bytes.Bytes.new()
+    body.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"request\"; filename=\"blob\"\r\nContent-Type: application/json\r\n\r\n$json\r\n")
+    for p in pictures {
+        body.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"${p.name}\"; filename=\"${p.name}.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
+        body.push_bytes(p.jpeg)
+        body.push_str("\r\n")
+    }
+    body.push_str("--$boundary--\r\n")
+    Form { boundary: boundary, body: body.into_vec() }
+}
+
+fn prepared(account: Account, key: str, request: Request) -> http.ClientRequest fails { http.InvalidHeader } {
+    let json = encode(request, account.model)
+    let limits = http.ClientTimeout { connect_ms: PATIENCE_MILLIS, headers_ms: PATIENCE_MILLIS, total_ms: PATIENCE_MILLIS, idle_ms: PATIENCE_MILLIS }
+    let base = http.ClientRequest.post(account.url).with_bearer(key)?.with_timeout(limits)
+    if request.pictures.len() == 0 { return base.with_json_body(json) }
+    let parts = form(json, request.pictures)
+    base.with_header("TypeSafe-Danger-Zone-Images", "true")?.with_header("Content-Type", "multipart/form-data; boundary=${parts.boundary}")?.with_bytes_body(parts.body)
+}
+
+pub fn read_answers(text: str, millis: i64) -> Answers fails { hyprhand.Problem } {
+    let reply = std.json.Value.parse(text) catch { _ => fail hyprhand.problem("Jev answered with something other than JSON") }
+    let usage = hyprhand.hypr.field(reply, "usage")
+    Answers {
+        body: hyprhand.hypr.field(reply, "answers"),
+        tokens: hyprhand.hypr.number_of(usage, "input_tokens") + hyprhand.hypr.number_of(usage, "output_tokens"),
+        millis: millis,
+    }
+}
+
+fn is_worth_retrying(status: u16) -> bool { status == 0 || status == 429 || status >= 500 }
+
+pub fn ask(account: Account, request: Request) -> Answers needs { http.Client, std.sys.Clock } fails { hyprhand.Problem } {
+    let .Some(key) = account.key else { fail hyprhand.problem("TYPESAFE_API_KEY is not set. Create a key at https://console.typesafe.ai/keys") }
+    let began = std.sys.Clock.now().to_i64()
+    let pause: i64 = 400_000_000
+    let tried: u64 = 0
+    loop {
+        tried += 1
+        let ready = prepared(account, key, request) catch { e => fail hyprhand.problem("TYPESAFE_API_KEY cannot be sent: $e") }
+        let status: u16 = 0
+        let text = ""
+        match try http.Client.execute(ready) {
+            .Ok(response) => {
+                status = response.status
+                text = std.text.from_utf8_lossy(response.bytes())
+            },
+            .Err(e) => text = e.describe(),
+        }
+        if status >= 200 && status < 300 { return read_answers(text, (std.sys.Clock.now().to_i64() - began) / 1_000_000)? }
+        if tried >= TRIES || !is_worth_retrying(status) { fail hyprhand.problem("Jev request failed ($status): ${hyprhand.a11y.clip(text, 300)}") }
+        std.sys.Clock.sleep(std.time.Duration { ns: pause })
+        pause *= 2
+    }
+}
+
+fn unanswered(name: str) -> hyprhand.Problem { hyprhand.problem("Jev left the question \"$name\" unanswered") }
+
+pub fn Answers.pick(a: Answers, name: str) -> Pick fails { hyprhand.Problem } {
+    let answer = hyprhand.hypr.field(a.body, name)
+    let .Some(choice) = hyprhand.hypr.field(answer, "choice").as_str() else { fail unanswered(name) }
+    let runners: Vec<(str, f64)> = []
+    if hyprhand.hypr.field(answer, "probabilities") is .Object { keys, values } {
+        for i in 0..keys.len() { runners.push((keys[i].clone(), values[i].as_f64() ?? 0.0)) }
+    }
+    std.sort.sort_by_key(mut runners, { runner => (-runner.1 * 1.0e9).to_i64() })
+    Pick { choice: choice, confidence: hyprhand.hypr.field(answer, "confidence").as_f64() ?? 0.0, runners: runners }
+}
+
+pub fn Answers.truth(a: Answers, name: str) -> f64 fails { hyprhand.Problem } {
+    let .Some(score) = hyprhand.hypr.field(hyprhand.hypr.field(a.body, name), "noul").as_f64() else { fail unanswered(name) }
+    score
+}
+
+pub fn Answers.spot(a: Answers, name: str) -> Marked fails { hyprhand.Problem } {
+    let answer = hyprhand.hypr.field(a.body, name)
+    let edges = hyprhand.hypr.field(answer, "box")
+    let .Some(left) = hyprhand.hypr.field(edges, "left").as_f64() else { fail unanswered(name) }
+    let .Some(right) = hyprhand.hypr.field(edges, "right").as_f64() else { fail unanswered(name) }
+    let .Some(top) = hyprhand.hypr.field(edges, "top").as_f64() else { fail unanswered(name) }
+    let .Some(bottom) = hyprhand.hypr.field(edges, "bottom").as_f64() else { fail unanswered(name) }
+    Marked { edges: hyprhand.capture.Edges { top: top, bottom: bottom, left: left, right: right }, confidence: hyprhand.hypr.field(answer, "confidence").as_f64() ?? 0.0 }
+}

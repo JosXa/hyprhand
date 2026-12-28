@@ -1,0 +1,356 @@
+namespace hyprhand.pilot
+
+pub const MIN_CONFIDENCE: f64 = 0.4
+const MAX_IDLE: u64 = 3
+const MAX_REPEATS: u64 = 2
+const MAX_STALLS: u64 = 3
+const HISTORY: u64 = 8
+const SATISFIED: f64 = 0.8
+const SATISFIED_WHEN_NOTHING_LEFT: f64 = 0.5
+
+@derive(Eq, Show)
+pub struct Input { name: Option<str>, value: str }
+
+@derive(Copy, Eq, Show)
+pub enum Status { StepLimit, WindowClosed, Stuck, Done, NoWayForward, Unsure, DryRun, Error }
+
+pub struct Assignment { goal: str, inputs: Vec<Input>, steps: u64, min_confidence: f64, dry_run: bool }
+
+pub struct StepReport { step: u64, action: str, confidence: f64, millis: i64 }
+
+struct Tried { signature: str, actions: Vec<str>, seen_at: u64 }
+
+pub struct Run {
+    assignment: Assignment
+    window: str
+    status: Status
+    over: bool
+    reason: Option<str>
+    alternatives: Vec<str>
+    goal_met: Option<f64>
+    steps: Vec<StepReport>
+    history: Vec<str>
+    screens: Vec<Tried>
+    previous: Option<str>
+    idle: u64
+    stalls: u64
+    tokens: i64
+    requests: Vec<std.json.Value>
+}
+
+pub enum Deed {
+    Wait
+    Click { target: hyprhand.target.Aim, label: str }
+    Type { target: hyprhand.target.Aim, text: str }
+    Press { target: hyprhand.target.Aim, combo: str }
+    Scroll { target: hyprhand.target.Aim, direction: str }
+}
+
+const ACTIONS: [(str, str); 10] = [
+    ("click_item", "Click one of the listed on-screen items (chosen in the item question)."),
+    ("click_visual", "Click the spot on the screenshot that the click_target question marks. Only for windows that list no items."),
+    ("type_input", "Type one of the provided inputs (chosen in the input question) into the text field that needs it: the item question names the field when it is listed, otherwise the focused field gets it."),
+    ("press_enter", "Press Return to submit the focused form or field."),
+    ("press_escape", "Press Escape to dismiss a dialog, menu, or popup."),
+    ("go_back", "Go back to the previous page or screen, as a Back button does. Use when the last click led somewhere that does not help."),
+    ("scroll_down", "Scroll down to reveal more of the window."),
+    ("scroll_up", "Scroll up."),
+    ("wait", "Nothing to do yet; the window is still loading or changing."),
+    ("none", "Nothing on screen or in this list helps with the goal."),
+]
+
+pub fn Status.word(s: Status) -> str {
+    match s {
+        .StepLimit => "step_limit", .WindowClosed => "window_closed", .Stuck => "stuck", .Done => "done",
+        .NoWayForward => "no_way_forward", .Unsure => "unsure", .DryRun => "dry_run", .Error => "error",
+    }
+}
+
+fn is_name(text: str) -> bool {
+    for c in text.chars() {
+        let code = c.to_u64()
+        let fits = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95 || code == 46 || code == 45
+        if !fits { return false }
+    }
+    text.len() > 0
+}
+
+fn given_input(entry: str) -> Input {
+    let parts = std.text.splitn(entry, "=", 2)
+    if parts.len() == 2 && is_name(parts[0]) { Input { name: .Some(parts[0].clone()), value: parts[1].clone() } } else { Input { name: .None, value: entry.clone() } }
+}
+
+fn opens_curly(goal: str, at: u64) -> bool { at + 3 <= goal.len() && goal.byte(at) == 0xe2 && goal.byte(at + 1) == 0x80 && goal.byte(at + 2) == 0x9c }
+
+fn quoted_texts(goal: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let at: u64 = 0
+    while at < goal.len() {
+        let curly = opens_curly(goal, at)
+        if !curly && goal.byte(at) != 34 {
+            at += 1
+            continue
+        }
+        let start = at + if curly { 3 } else { 1 }
+        let closing = if curly { "”" } else { "\"" }
+        at = start
+        if (try std.text.find(goal[start..goal.len()], closing)) is .Ok(length) {
+            if length > 0 { found.push(goal[start..start + length].clone()) }
+            at = start + length + closing.len()
+        }
+    }
+    found
+}
+
+pub fn inputs_of(goal: str, given: Vec<str>) -> Vec<Input> {
+    let candidates = [given_input(entry) for entry in given]
+    for text in quoted_texts(goal) { candidates.push(Input { name: .None, value: text.clone() }) }
+    let kept: Vec<Input> = []
+    for candidate in candidates {
+        let known = false
+        for k in kept { if k.value == candidate.value { known = true } }
+        if !known { kept.push(candidate.clone()) }
+    }
+    kept
+}
+
+fn Input.describe(i: Input) -> str {
+    let value = std.json.encode(i.value)
+    if i.name is .Some(name) { "$name: $value" } else { value }
+}
+
+pub fn run(assignment: Assignment, window: str) -> Run {
+    Run {
+        assignment: assignment.clone(), window: window.clone(), status: .StepLimit, over: false, reason: .None, alternatives: [], goal_met: .None,
+        steps: [], history: [], screens: [], previous: .None, idle: 0, stalls: 0, tokens: 0, requests: [],
+    }
+}
+
+pub fn Run.finish(mut r: Run, status: Status, reason: Option<str>) {
+    r.over = true
+    r.status = status
+    r.reason = reason.clone()
+}
+
+fn Run.entry(r: Run, signature: str) -> Option<u64> {
+    for i in 0..r.screens.len() { if r.screens[i].signature == signature { return .Some(i) } }
+    .None
+}
+
+fn Run.note_outcome(mut r: Run, screen: hyprhand.screen.Screen, unchanged: bool) {
+    if r.history.len() == 0 { return }
+    let title = "window title ${std.json.encode(screen.window.title)}"
+    let outcome = if unchanged { "nothing changed" } else if r.entry(screen.signature) is .Some(at) { "$title, back to the screen from before step ${r.screens[at].seen_at}" } else { title }
+    let last = r.history.len() - 1
+    r.history[last] = "${r.history[last]} → $outcome"
+}
+
+pub fn Run.see(mut r: Run, screen: Option<hyprhand.screen.Screen>, now: str) -> Option<hyprhand.jev.Request> {
+    let .Some(seen) = screen else {
+        r.finish(.WindowClosed, .None)
+        return .None
+    }
+    r.window = seen.window.id.clone()
+    let unchanged = r.previous == .Some(seen.signature.clone())
+    r.note_outcome(seen, unchanged)
+    if r.entry(seen.signature) is .None { r.screens.push(Tried { signature: seen.signature.clone(), actions: [], seen_at: r.steps.len() + 1 }) }
+    r.idle = if unchanged { r.idle + 1 } else { 0 }
+    if r.idle >= MAX_IDLE {
+        r.finish(.Stuck, .Some("the screen stayed the same for $MAX_IDLE actions"))
+        return .None
+    }
+    .Some(r.request(seen, now))
+}
+
+fn focused_field(screen: hyprhand.screen.Screen) -> Option<hyprhand.screen.Item> {
+    for item in screen.items { if item.element.states.contains("focused") && hyprhand.screen.is_text_field(item.element) { return .Some(item.clone()) } }
+    .None
+}
+
+fn choice(name: str, instructions: str, criteria: Vec<hyprhand.jev.Criterion>) -> hyprhand.jev.Asked {
+    hyprhand.jev.Asked { name: name.clone(), question: .Choice { instructions: instructions.clone(), criteria: criteria.clone() } }
+}
+
+fn item_value(item: hyprhand.screen.Item, window: hyprhand.Box) -> std.json.Value {
+    let fields: Vec<(str, std.json.Value)> = [
+        ("id", hyprhand.json.words(item.key)), ("role", hyprhand.json.words(item.element.role)), ("text", hyprhand.json.words(item.label)),
+        ("where", hyprhand.json.words(hyprhand.screen.part_of_window(item.element.bounds, window))),
+    ]
+    if hyprhand.screen.field_content(item.element) is .Some(content) { fields.push(("contains", hyprhand.json.words(content))) }
+    hyprhand.json.object(fields)
+}
+
+fn Run.request(r: Run, screen: hyprhand.screen.Screen, now: str) -> hyprhand.jev.Request {
+    let inputs = r.assignment.inputs
+    let kinds: Vec<hyprhand.jev.Criterion> = []
+    for (key, about) in ACTIONS {
+        let offered = match key { "click_item" => screen.items.len() > 0, "click_visual" => screen.photo is .Some(_), "type_input" => inputs.len() > 0, _ => true }
+        if offered { kinds.push(hyprhand.jev.Criterion { key: key.clone(), about: about.clone() }) }
+    }
+    let questions: Vec<hyprhand.jev.Asked> = [choice("kind", "You are driving this window one action at a time. Which kind of action makes the most progress toward the goal right now? Do not repeat an action that was just taken unless the screen changed, and never one listed as already tried on this screen: each of those led straight back here.", kinds)]
+    if screen.items.len() > 0 {
+        questions.push(choice("item", "If clicking an item or typing into a listed field is the right move, which item? Never pick an item that an action listed as already tried on this screen used.", [hyprhand.jev.Criterion { key: item.key.clone(), about: item.criterion.clone() } for item in screen.items]))
+    }
+    if inputs.len() > 0 {
+        questions.push(choice("input", "If typing is the right move, which provided input belongs in the field?", [hyprhand.jev.Criterion { key: "$i", about: inputs[i].describe() } for i in 0..inputs.len()]))
+    }
+    questions.push(hyprhand.jev.Asked { name: "satisfied", question: .Truth { instructions: "Has every step of the goal been carried out? previous_actions lists each action taken and the screen it led to. Judge steps that are no longer visible by previous_actions, and the final result by the current screen. A goal that ends by returning to an earlier screen is achieved once that return has happened. Answer no while any step is still missing." } })
+    let pictures: Vec<hyprhand.jev.Picture> = []
+    if screen.photo is .Some(photo) {
+        questions.push(hyprhand.jev.Asked { name: "click_target", question: .Spot { instructions: "If clicking is the right move, which control in `screen` should be clicked next to make progress toward the goal?" } })
+        pictures.push(hyprhand.jev.Picture { name: "screen", jpeg: photo.jpeg.clone() })
+    }
+    let tried: Vec<str> = if r.entry(screen.signature) is .Some(at) { r.screens[at].actions.clone() } else { [] }
+    let start = if r.history.len() > HISTORY { r.history.len() - HISTORY } else { 0 }
+    let state: Vec<(str, std.json.Value)> = [
+        ("goal", hyprhand.json.words(r.assignment.goal)),
+        ("now", hyprhand.json.words(now)),
+        ("window", hyprhand.json.object([("app", hyprhand.json.words(screen.window.app)), ("title", hyprhand.json.words(screen.window.title))])),
+        ("focused_field", if focused_field(screen) is .Some(field) { hyprhand.json.words(field.criterion) } else { .Null }),
+        ("provided_inputs", hyprhand.json.texts([input.describe() for input in inputs])),
+        ("previous_actions", hyprhand.json.texts([r.history[i].clone() for i in start..r.history.len()])),
+        ("already_tried_on_this_screen", hyprhand.json.texts(tried)),
+    ]
+    if screen.items.len() > 0 { state.push(("screen_items_in_reading_order", hyprhand.json.list([item_value(item, screen.window.bounds) for item in screen.items]))) }
+    if screen.photo is .Some(_) { state.push(("screenshot", hyprhand.json.words("screen"))) }
+    hyprhand.jev.Request { state: hyprhand.json.object(state), questions: questions, pictures: pictures }
+}
+
+struct Choice { kind: str, confidence: f64, item: Option<hyprhand.screen.Item>, input: Option<Input>, spot: Option<hyprhand.capture.Edges>, described: str }
+
+fn find_item(screen: hyprhand.screen.Screen, key: str) -> Option<hyprhand.screen.Item> {
+    for item in screen.items { if item.key == key { return .Some(item.clone()) } }
+    .None
+}
+
+fn Run.read_choice(r: Run, screen: hyprhand.screen.Screen, answers: hyprhand.jev.Answers) -> Choice fails { hyprhand.Problem } {
+    let kind = answers.pick("kind")?
+    let choice = Choice { kind: kind.choice.clone(), confidence: kind.confidence, item: .None, input: .None, spot: .None, described: kind.choice.clone() }
+    match kind.choice {
+        "click_item" => {
+            let picked = answers.pick("item")?
+            let .Some(item) = find_item(screen, picked.choice) else { fail hyprhand.problem("Jev picked ${picked.choice}, which is not on the screen") }
+            choice.confidence = kind.confidence.min(picked.confidence)
+            choice.described = "click ${item.criterion}"
+            choice.item = .Some(item)
+        },
+        "click_visual" => {
+            let marked = answers.spot("click_target")?
+            let e = marked.edges
+            choice.confidence = kind.confidence.min(marked.confidence)
+            choice.described = "click spot (${std.text.fmt_f64_fixed(e.left, 3)},${std.text.fmt_f64_fixed(e.top, 3)})-(${std.text.fmt_f64_fixed(e.right, 3)},${std.text.fmt_f64_fixed(e.bottom, 3)})"
+            choice.spot = .Some(e)
+        },
+        "type_input" => {
+            let picked = answers.pick("input")?
+            let at = std.text.parse_i64(picked.choice) ?? -1
+            if at < 0 || at.to_u64() >= r.assignment.inputs.len() { fail hyprhand.problem("Jev picked input ${picked.choice}, which was not offered") }
+            let input = r.assignment.inputs[at.to_u64()]
+            choice.confidence = kind.confidence.min(picked.confidence)
+            choice.described = "type ${input.describe()}"
+            choice.input = .Some(input.clone())
+            if (try answers.pick("item")) is .Ok(named) { if find_item(screen, named.choice) is .Some(item) { if hyprhand.screen.is_text_field(item.element) { choice.item = .Some(item.clone()) } } }
+        },
+        _ => {},
+    }
+    choice
+}
+
+fn aim_at(item: hyprhand.screen.Item, screen: hyprhand.screen.Screen) -> hyprhand.target.Aim { hyprhand.target.at_element(item.element, [screen.window.clone()]) }
+
+fn deed_for(choice: Choice, screen: hyprhand.screen.Screen) -> Deed fails { hyprhand.Problem } {
+    let window = hyprhand.target.at_window(screen.window)
+    let label = "jev ${std.text.replace(choice.kind, "_", " ")} ${std.text.fmt_f64_fixed(choice.confidence, 2)}"
+    match choice.kind {
+        "wait" => .Wait,
+        "click_item" => {
+            let .Some(item) = choice.item else { fail hyprhand.problem("Jev chose no item to click") }
+            .Click { target: aim_at(item, screen), label: label }
+        },
+        "click_visual" => {
+            let .Some(edges) = choice.spot else { fail hyprhand.problem("Jev marked no spot to click") }
+            let .Some(photo) = screen.photo else { fail hyprhand.problem("Jev marked a spot on a screenshot that was never sent") }
+            let (x, y) = photo.to_screen(edges).center()
+            .Click { target: hyprhand.target.Aim { x: x, y: y, bounds: .None, window: .Some(screen.window.clone()), element: .None, label: .None }, label: label }
+        },
+        "type_input" => {
+            let field = if choice.item is .Some(_) { choice.item.clone() } else { focused_field(screen) }
+            let .Some(input) = choice.input else { fail hyprhand.problem("Jev chose no input to type") }
+            .Type { target: if field is .Some(item) { aim_at(item, screen) } else { window }, text: input.value.clone() }
+        },
+        "press_enter" => .Press { target: window, combo: "Return" },
+        "press_escape" => .Press { target: window, combo: "Escape" },
+        "go_back" => .Press { target: window, combo: "alt+Left" },
+        "scroll_down" => .Scroll { target: window, direction: "down" },
+        "scroll_up" => .Scroll { target: window, direction: "up" },
+        _ => fail hyprhand.problem("Jev chose the unknown action ${choice.kind}"),
+    }
+}
+
+fn rounded(value: f64) -> f64 { (value * 100.0).round() / 100.0 }
+
+fn Run.report(mut r: Run, action: str, confidence: f64, millis: i64) {
+    r.steps.push(StepReport { step: r.steps.len() + 1, action: action.clone(), confidence: rounded(confidence), millis: millis })
+}
+
+pub fn Run.decide(mut r: Run, screen: hyprhand.screen.Screen, state: std.json.Value, answers: hyprhand.jev.Answers) -> Option<Deed> fails { hyprhand.Problem } {
+    let choice = r.read_choice(screen, answers)?
+    let satisfied = answers.truth("satisfied")?
+    let least = r.assignment.min_confidence
+    r.tokens += answers.tokens
+    r.requests.push(hyprhand.json.object([("step", hyprhand.json.whole((r.steps.len() + 1).to_i64())), ("state", state.clone()), ("answers", answers.body.clone())]))
+    let nothing_left = choice.kind == "none" && choice.confidence >= least
+    if satisfied >= SATISFIED || (nothing_left && satisfied >= SATISFIED_WHEN_NOTHING_LEFT) {
+        r.report("done", satisfied, answers.millis)
+        r.finish(.Done, .None)
+        return .None
+    }
+    r.report(choice.described, choice.confidence, answers.millis)
+    if nothing_left {
+        r.finish(.NoWayForward, .None)
+        r.goal_met = .Some(rounded(satisfied))
+        return .None
+    }
+    if choice.confidence < least {
+        r.finish(.Unsure, .Some("confidence ${std.text.fmt_f64_fixed(choice.confidence, 2)} is below ${hyprhand.plain_number(least)}"))
+        let runners = answers.pick("kind")?.runners
+        for i in 0..std.num.min(runners.len(), 3) {
+            let (option, p) = runners[i]
+            r.alternatives.push("$option ${std.text.fmt_f64_fixed(p, 2)}")
+        }
+        return .None
+    }
+    if r.assignment.dry_run {
+        r.finish(.DryRun, .None)
+        return .None
+    }
+    let .Some(at) = r.entry(screen.signature) else { fail hyprhand.problem("the screen was never recorded") }
+    let repeats = [a.clone() for a in r.screens[at].actions if a == choice.described].len()
+    if repeats >= MAX_REPEATS {
+        r.stalls += 1
+        if r.stalls >= MAX_STALLS {
+            r.finish(.Stuck, .Some("kept choosing actions that lead back to the same screen, last: ${choice.described}"))
+            return .None
+        }
+    }
+    let deed = deed_for(choice, screen)?
+    r.screens[at].actions.push(choice.described.clone())
+    r.history.push(choice.described.clone())
+    r.previous = .Some(screen.signature.clone())
+    .Some(deed)
+}
+
+pub fn Run.is_open(r: Run) -> bool { !r.over && r.steps.len() < (if r.assignment.dry_run { 1 } else { r.assignment.steps }) }
+
+pub fn Run.summary(r: Run, log: str) -> Vec<(str, std.json.Value)> {
+    let steps = [hyprhand.json.object([("step", hyprhand.json.whole(s.step.to_i64())), ("action", hyprhand.json.words(s.action)), ("confidence", hyprhand.json.number(s.confidence)), ("ms", hyprhand.json.whole(s.millis))]) for s in r.steps]
+    let fields: Vec<(str, std.json.Value)> = [
+        ("goal", hyprhand.json.words(r.assignment.goal)), ("window", hyprhand.json.words(r.window)), ("status", hyprhand.json.words(r.status.word())),
+        ("steps", hyprhand.json.list(steps)), ("log", hyprhand.json.words(log)),
+    ]
+    if r.reason is .Some(reason) { fields.push(("reason", hyprhand.json.words(reason))) }
+    if r.goal_met is .Some(score) { fields.push(("goal_met", hyprhand.json.number(score))) }
+    if r.alternatives.len() > 0 { fields.push(("alternatives", hyprhand.json.texts(r.alternatives))) }
+    fields.push(("tokens", hyprhand.json.whole(r.tokens)))
+    fields
+}

@@ -1,0 +1,203 @@
+namespace hyprhand.cursors
+
+const SECOND: i64 = 1_000_000_000
+const LINGER: i64 = 3_500_000_000
+const FADE: i64 = 800_000_000
+pub const RIPPLE: i64 = 550_000_000
+pub const HIGHLIGHT: i64 = 1_100_000_000
+
+@derive(std.Json)
+pub struct Message {
+    op: str
+    agent: Option<str>
+    color: Option<str>
+    label: Option<str>
+    from: Option<Vec<f64>>
+    to: Option<Vec<f64>>
+    bounds: Option<Vec<f64>>
+    seconds: Option<f64>
+    travel_ms: Option<f64>
+    straight: Option<bool>
+}
+
+@derive(Copy)
+pub struct Travel {
+    x0: f64
+    y0: f64
+    bend_x: f64
+    bend_y: f64
+    x1: f64
+    y1: f64
+    began: i64
+    duration: i64
+    straight: bool
+    click: bool
+    ticket: u64
+}
+
+@derive(Copy)
+pub struct Ripple { x: f64, y: f64, began: i64 }
+
+@derive(Copy)
+pub struct Highlight { x: f64, y: f64, w: f64, h: f64, began: i64 }
+
+pub struct Cursor {
+    name: str
+    color: u32
+    label: Option<str>
+    x: f64
+    y: f64
+    travel: Option<Travel>
+    ripples: Vec<Ripple>
+    highlights: Vec<Highlight>
+    last_active: i64
+    typing_until: i64
+}
+
+@derive(Copy, Eq, Show)
+pub struct Answer { ticket: u64, x: i64, y: i64 }
+
+pub struct Stage { cursors: Vec<Cursor> }
+
+pub fn stage() -> Stage { Stage { cursors: [] } }
+
+pub fn ease(t: f64) -> f64 {
+    if t < 0.5 { return 4.0 * t * t * t }
+    let back = 2.0 - 2.0 * t
+    1.0 - back * back * back / 2.0
+}
+
+pub fn parse_color(text: str) -> u32 {
+    let digits = if text.starts_with("#") { text[1..text.len()] } else { text[0..text.len()] }
+    if digits.len() != 6 { return 0x4299ff }
+    let value = 0u32
+    for i in 0..6 {
+        let c = digits.byte(i).to_u32()
+        let digit = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { return 0x4299ff }
+        value = value * 16 + digit
+    }
+    value
+}
+
+fn Cursor.answer(c: Cursor, ticket: u64) -> Answer {
+    Answer { ticket: ticket, x: c.x.round().to_i64(), y: c.y.round().to_i64() }
+}
+
+pub fn Cursor.opacity(c: Cursor, now: i64) -> f64 {
+    let active = if c.typing_until > c.last_active { c.typing_until } else { c.last_active }
+    let fading = (now - active - LINGER).to_f64() / FADE.to_f64()
+    (1.0 - fading).clamp(0.0, 1.0)
+}
+
+pub fn Cursor.is_gone(c: Cursor, now: i64) -> bool {
+    !(c.travel is .Some(_)) && c.ripples.len() == 0 && c.highlights.len() == 0 && c.opacity(now) <= 0.0
+}
+
+fn Cursor.arrive(mut c: Cursor, click: bool, ticket: u64, now: i64) -> Answer {
+    if click { c.ripples.push(Ripple { x: c.x, y: c.y, began: now }) }
+    c.answer(ticket)
+}
+
+fn Cursor.set_off(mut c: Cursor, m: Message, x: f64, y: f64, ticket: u64, now: i64) -> Option<Answer> {
+    let click = m.op == "click"
+    let distance = (x - c.x).hypot(y - c.y)
+    if distance < 1.0 { return .Some(c.arrive(click, ticket, now)) }
+    let straight = m.straight ?? false
+    let side = if (x.round() + y.round()).to_i64() % 2 == 0 { -1.0 } else { 1.0 }
+    let bow = if straight { 0.0 } else { (distance * 0.18).min(120.0) * side }
+    let millis = m.travel_ms ?? (140.0 + distance * 0.3).clamp(180.0, 650.0)
+    c.travel = .Some(Travel {
+        x0: c.x, y0: c.y,
+        bend_x: (c.x + x) / 2.0 - (y - c.y) / distance * bow,
+        bend_y: (c.y + y) / 2.0 + (x - c.x) / distance * bow,
+        x1: x, y1: y,
+        began: now, duration: (millis.clamp(1.0, 60000.0) * 1_000_000.0).to_i64(),
+        straight: straight, click: click, ticket: ticket,
+    })
+    .None
+}
+
+fn point(values: Option<Vec<f64>>) -> Option<(f64, f64)> {
+    let .Some(v) = values else { return .None }
+    if v.len() == 2 { .Some((v[0], v[1])) } else { .None }
+}
+
+fn Stage.index_of(s: Stage, name: str) -> Option<u64> {
+    for i in 0..s.cursors.len() { if s.cursors[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Stage.forget(mut s: Stage, name: str) -> Vec<Answer> {
+    let .Some(i) = s.index_of(name) else { return [] }
+    let .Ok(cursor) = try s.cursors.remove(i) else { return [] }
+    if cursor.travel is .Some(t) { [cursor.answer(t.ticket)] } else { [] }
+}
+
+pub fn Stage.show(mut s: Stage, m: Message, ticket: u64, now: i64) -> Vec<Answer> {
+    let name = m.agent.clone() ?? "agent"
+    let at = match s.index_of(name) {
+        .Some(i) => i,
+        .None => {
+            let (x, y) = point(m.from) ?? point(m.to) ?? (0.0, 0.0)
+            s.cursors.push(Cursor {
+                name: name, color: parse_color(m.color.clone() ?? ""), label: .None, x: x, y: y,
+                travel: .None, ripples: [], highlights: [], last_active: now, typing_until: 0,
+            })
+            s.cursors.len() - 1
+        },
+    }
+    s.cursors[at].last_active = now
+    if m.label is .Some(text) { s.cursors[at].label = .Some(text.clone()) }
+    if m.bounds is .Some(b) {
+        if b.len() == 4 { s.cursors[at].highlights.push(Highlight { x: b[0], y: b[1], w: b[2], h: b[3], began: now }) }
+    }
+    if m.op == "type" { s.cursors[at].typing_until = now + ((m.seconds ?? 1.2).clamp(0.0, 600.0) * SECOND.to_f64()).to_i64() }
+    let answers: Vec<Answer> = []
+    if point(m.to) is .Some((x, y)) {
+        if s.cursors[at].travel is .Some(t) {
+            answers.push(s.cursors[at].answer(t.ticket))
+            s.cursors[at].travel = .None
+        }
+        if s.cursors[at].set_off(m, x, y, ticket, now) is .Some(answer) { answers.push(answer) }
+    } else {
+        answers.push(s.cursors[at].arrive(m.op == "click", ticket, now))
+    }
+    answers
+}
+
+fn Cursor.step(mut c: Cursor, now: i64) -> Option<Answer> {
+    c.ripples.retain({ r => now - r.began < RIPPLE })
+    c.highlights.retain({ h => now - h.began < HIGHLIGHT })
+    let .Some(t) = c.travel else { return .None }
+    let progress = ((now - t.began).to_f64() / t.duration.to_f64()).clamp(0.0, 1.0)
+    let e = if t.straight { progress } else { ease(progress) }
+    let rest = 1.0 - e
+    c.x = rest * rest * t.x0 + 2.0 * rest * e * t.bend_x + e * e * t.x1
+    c.y = rest * rest * t.y0 + 2.0 * rest * e * t.bend_y + e * e * t.y1
+    c.last_active = now
+    if progress < 1.0 { return .None }
+    c.travel = .None
+    .Some(c.arrive(t.click, t.ticket, now))
+}
+
+pub fn Stage.step(mut s: Stage, now: i64) -> Vec<Answer> {
+    let answers: Vec<Answer> = []
+    for i in 0..s.cursors.len() {
+        if s.cursors[i].step(now) is .Some(answer) { answers.push(answer) }
+    }
+    s.cursors.retain({ c => !c.is_gone(now) })
+    answers
+}
+
+pub fn Stage.changes_between(s: Stage, before: i64, now: i64) -> bool { if s.next_change(before) is .Some(change) { change <= now } else { false } }
+
+pub fn Stage.next_change(s: Stage, now: i64) -> Option<i64> {
+    let soonest: Option<i64> = .None
+    for c in s.cursors {
+        let fades = std.num.max(c.last_active, c.typing_until) + LINGER
+        let moving = c.travel is .Some(_) || c.ripples.len() > 0 || c.highlights.len() > 0
+        let change = if moving || fades <= now { now } else if c.typing_until > now { c.typing_until } else { fades }
+        soonest = .Some(std.num.min(soonest ?? change, change))
+    }
+    soonest
+}

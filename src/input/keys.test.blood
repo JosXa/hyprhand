@@ -1,0 +1,31 @@
+namespace hyprhand.input
+
+fn codes(names: Vec<str>) -> Vec<u64> fails { hyprhand.Problem } { let out: Vec<u64> = []; for n in names { out.push(key_code(n)?) }; out }
+
+test "key combos name the keysym wtype expects" {
+    let upper = parse_combo("ctrl+shift+T")?
+    assert upper.modifiers == ["ctrl", "shift"]
+    assert upper.keysym == "t"
+    let workspace = parse_combo("super+1")?
+    assert workspace.modifiers == ["logo"]
+    assert workspace.keysym == "1"
+    assert parse_combo("enter")?.keysym == "Return"
+    assert parse_combo("f5")?.keysym == "F5"
+    assert parse_combo("T")?.keysym == "T"
+    assert (try parse_combo("hyper+a")) is .Err(_)
+    assert (try parse_combo("+")) is .Err(_)
+}
+
+test "physical keys use the kernel's key codes" {
+    assert codes(["space", "Return", "Escape", "a", "M", "0", "F12", "Down"])? == [57, 28, 1, 30, 50, 11, 88, 108]
+    assert (try key_code("XF86AudioPlay")) is .Err(_)
+}
+
+test "focus events are read even when they arrive in pieces" {
+    let received = std.bytes.Bytes.new()
+    received.push_str("workspace>>2\nactivewindow>>kitty,shell\nactivewindowv2>>55d0a1\nactivewin")
+    assert focus_changes(mut received) == [.Some("0x55d0a1")]
+    received.push_str("dowv2>>\n")
+    assert focus_changes(mut received) == [.None]
+    assert focus_changes(mut received).len() == 0
+}

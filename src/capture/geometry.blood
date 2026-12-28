@@ -1,0 +1,75 @@
+namespace hyprhand.capture
+
+pub const MAX_SIDE: i64 = 1568
+
+@derive(Copy, Eq, Show)
+pub struct Area { x: f64, y: f64, w: f64, h: f64 }
+
+@derive(Copy)
+pub struct Edges { top: f64, bottom: f64, left: f64, right: f64 }
+
+pub fn parse_box(text: str) -> hyprhand.Box fails { hyprhand.Problem } {
+    let sides: Vec<i64> = []
+    for part in std.text.split(text, ",") {
+        let side = std.num.parse_f64(part.trim()) catch { _ => break }
+        if !side.is_finite() { break }
+        sides.push(side.round().to_i64())
+    }
+    if std.text.split(text, ",").len() != 4 || sides.len() != 4 || sides[2] <= 0 || sides[3] <= 0 {
+        fail hyprhand.problem("Invalid region \"$text\"; expected x,y,w,h")
+    }
+    hyprhand.Box { x: sides[0], y: sides[1], w: sides[2], h: sides[3] }
+}
+
+pub fn output_scale(box: hyprhand.Box, monitors: Vec<hyprhand.hypr.Monitor>) -> f64 {
+    let largest: Option<f64> = .None
+    for m in monitors {
+        let right = m.x.to_f64() + m.width.to_f64() / m.scale
+        let bottom = m.y.to_f64() + m.height.to_f64() / m.scale
+        if box.x.to_f64() >= right || box.x + box.w <= m.x || box.y.to_f64() >= bottom || box.y + box.h <= m.y { continue }
+        largest = .Some((largest ?? 0.0).max(m.scale))
+    }
+    largest ?? 1.0
+}
+
+pub fn choose_area(window: Option<hyprhand.hypr.Window>, part: Option<str>, monitors: Vec<hyprhand.hypr.Monitor>) -> hyprhand.Box fails { hyprhand.Problem } {
+    let box = match part {
+        .Some(text) => {
+            let inner = parse_box(text)?
+            match window {
+                .Some(w) => hyprhand.Box { x: w.bounds.x + inner.x, y: w.bounds.y + inner.y, ..inner },
+                .None => inner,
+            }
+        },
+        .None => match window {
+            .Some(w) => w.bounds,
+            .None => fail hyprhand.problem("Pick what to capture: --window W [--region x,y,w,h relative to it], or a global --region x,y,w,h. Captures are limited to $MAX_SIDE px per side."),
+        },
+    }
+    let scale = output_scale(box, monitors)
+    let width = (box.w.to_f64() * scale).round().to_i64()
+    let height = (box.h.to_f64() * scale).round().to_i64()
+    if width <= MAX_SIDE && height <= MAX_SIDE { return box }
+    let hint = "Use a smaller region."
+    if part is .None { if window is .Some(w) { hint = "Capture part of it with --window ${w.id} --region x,y,w,h (window-relative)." } }
+    fail hyprhand.problem("Capture would be ${width}x$height px; the limit is $MAX_SIDE px per side. $hint")
+}
+
+pub fn answer_to_window(answer: Edges, frame: Area, crop: Area) -> Area {
+    let left = crop.x + (answer.left - frame.x) / frame.w * crop.w
+    let top = crop.y + (answer.top - frame.y) / frame.h * crop.h
+    let right = crop.x + (answer.right - frame.x) / frame.w * crop.w
+    let bottom = crop.y + (answer.bottom - frame.y) / frame.h * crop.h
+    Area { x: left, y: top, w: right - left, h: bottom - top }
+}
+
+pub fn zoom_around(target: Area, width: f64, height: f64, factor: f64, minimum: f64) -> Area {
+    let w = width.min(minimum.max(target.w * factor))
+    let h = height.min(minimum.max(target.h * factor))
+    Area {
+        x: (target.x + target.w / 2.0 - w / 2.0).clamp(0.0, width - w),
+        y: (target.y + target.h / 2.0 - h / 2.0).clamp(0.0, height - h),
+        w: w,
+        h: h,
+    }
+}

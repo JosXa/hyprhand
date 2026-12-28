@@ -1,0 +1,20 @@
+namespace hyprhand.jev
+
+fn question() -> Request { Request { state: hyprhand.json.object([]), questions: [Asked { name: "holds", question: .Truth { instructions: "Is it?" } }], pictures: [] } }
+
+fn asked(status: u16, body: str) -> (str, u64) needs {} {
+    provide { std.sys.Clock.Test, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1", status, body)
+        let outcome = match try ask(Account { key: .Some("k"), url: "https://jev.test/v1", model: "m" }, question()) {
+            .Ok(answers) => "${answers.truth("holds") catch { _ => -1.0 }}",
+            .Err(e) => e.why.clone(),
+        }
+        (outcome, http.ClientStubCtrl.request_count())
+    }
+}
+
+test "a busy server is asked three times, a refusal only once" {
+    assert asked(200, "{\"answers\":{\"holds\":{\"noul\":0.5}}}") == ("0.5", 1)
+    assert asked(503, "busy") == ("Jev request failed (503): busy", 3)
+    assert asked(400, "bad") == ("Jev request failed (400): bad", 1)
+}

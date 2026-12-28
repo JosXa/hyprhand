@@ -1,0 +1,11 @@
+namespace hyprhand.wayland
+
+test "pixels written here are read through the shared descriptor" {
+    provide { std.sys.Host, Kernel, std.Unsafe } {
+        let pixels = Pixels.create(8)?
+        pixels.write(4, [1u8, 2, 3, 4])
+        let seen = try std.sys.Fs.read_regular_bounded("/proc/self/fd/${pixels.fd}", 64)
+        Pixels.release(move pixels)
+        assert seen?.into_vec() == [0u8, 0, 0, 0, 1, 2, 3, 4]
+    }
+}

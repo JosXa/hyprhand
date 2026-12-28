@@ -1,0 +1,63 @@
+namespace hyprhand
+
+const LARGEST_CALL: u64 = 67_108_864
+
+fn show(outcome: hyprhand.commands.Outcome, as_json: bool) -> str {
+    match outcome {
+        .Words(text) => if as_json { std.json.Value.encode(hyprhand.json.object([("text", hyprhand.json.words(text))])) } else { text.clone() },
+        .Data(value) => std.json.encode_pretty(value),
+    }
+}
+
+fn read_call() -> hyprhand.mcp.Order needs { std.sys.Stdio } fails { hyprhand.Problem } {
+    let bytes = std.sys.Stdio.read_all_bytes(LARGEST_CALL) catch { e => fail problem("The call could not be read: $e") }
+    hyprhand.mcp.read_order(std.text.from_utf8_lossy(std.bytes.Bytes.view_of(bytes)))?
+}
+
+fn answer(argv: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Stdio, http.Client }
+    fails { hyprhand.Problem }
+{
+    if argv.len() == 2 && argv[0] == "call" {
+        let caller = std.num.parse_u64(argv[1]) catch { _ => fail problem("call takes the process id of its caller") }
+        let order = read_call()?
+        return show(hyprhand.commands.invoke(order.name, order.input, order.agent, .Some(caller))?, false)
+    }
+    let table = hyprhand.cli.commands()
+    let line = hyprhand.cli.parse_line(argv, table)
+    let command = hyprhand.cli.find_command(table, line.name)
+    if line.help { if command is .Some(known) { return known.help() } }
+    if line.name == "" || line.help { return hyprhand.cli.overview(table) }
+    if command is .None { fail problem("Unknown command \"${line.name}\"\n\n${hyprhand.cli.overview(table)}") }
+    show(hyprhand.commands.invoke(line.name, line.input, line.agent, .None)?, line.json)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, hyprhand.wayland.Error } {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup,
+        http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, ..http.ClientReactorConfig.default() }),
+        hyprhand.wayland.Kernel, std.Unsafe
+    } {
+        let argv: Vec<str> = []
+        while std.sys.Env.arg(argv.len()) is .Some(word) { argv.push(word) }
+        if argv.len() == 3 && argv[0] == "overlay" {
+            hyprhand.cursors.serve(argv[1], argv[2])?
+            return 0
+        }
+        let line = hyprhand.cli.parse_line(argv, hyprhand.cli.commands())
+        if line.name == "mcp" && !line.help {
+            hyprhand.mcp.serve()?
+            return 0
+        }
+        match try answer(argv) {
+            .Ok(text) => {
+                std.sys.Stdio.write_out("$text\n")?
+                0
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("hyprhand: ${e.why}")
+                1
+            },
+        }
+    }
+}

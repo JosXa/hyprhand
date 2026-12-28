@@ -1,0 +1,12 @@
+namespace hyprhand.record
+
+test "a monitor is chosen by name or by number" {
+    let monitors: Vec<hyprhand.hypr.Monitor> = [
+        hyprhand.hypr.Monitor { id: 0, name: "HDMI-A-1", x: 0, y: 0, width: 5120, height: 2160, scale: 1.0 },
+        hyprhand.hypr.Monitor { id: 1, name: "DP-2", x: 5120, y: 0, width: 1920, height: 1080, scale: 1.0 },
+    ]
+    for asked in ["1", "DP-2"] {
+        let source = source_of(Wish { monitor: .Some(asked.clone()), window: .None, part: .None, out: .None, fps: 30 }, monitors, [])?
+        assert source.args == ["-o", "DP-2"]
+    }
+}
