@@ -26,7 +26,8 @@ ln -s ~/hyprhand/bin/hyprhand.js ~/.local/bin/hyprhand
 It runs on Node.js with a few Python helpers. On Arch:
 
 ```bash
-sudo pacman -S nodejs grim ydotool wtype wf-recorder python-atspi at-spi2-core python-gobject gtk-layer-shell python-pillow
+sudo pacman -S nodejs grim ydotool wtype wlrctl wf-recorder python-atspi \
+  at-spi2-core python-gobject gtk-layer-shell python-pillow
 systemctl --user enable --now ydotool
 ```
 

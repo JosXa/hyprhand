@@ -3,8 +3,9 @@ import { test } from 'node:test'
 import { boxToCrop, outputScale, parseBox, zoomAround } from '../lib/capture.js'
 import { helpText, parseCommandLine } from '../lib/cli.js'
 import { commands, normalizeInput } from '../lib/commands.js'
-import { dispatcher, resolveWindow } from '../lib/hypr.js'
-import { evdevKeyCode, parseKeyCombo } from '../lib/input.js'
+import { dispatcher, pointerMotion, resolveWindow } from '../lib/hypr.js'
+import { checkPosition, evdevKeyCode, parseKeyCombo } from '../lib/input.js'
+import { center, resolveTarget } from '../lib/target.js'
 import { tools } from '../lib/mcp.js'
 import { frontmostSibling, gatherDialogs, screenItems, workWindow } from '../lib/screen.js'
 import { hostHyprlandInstance } from '../lib/session.js'
@@ -21,6 +22,27 @@ test('hostHyprlandInstance skips Hyprland sessions nested inside another and pre
   const relogin = { instance: 'relogin', pid: 400, time: 2 }
   assert.equal(hostHyprlandInstance([host, nested, relogin], parentOf), relogin)
   assert.equal(hostHyprlandInstance([], parentOf), null)
+})
+
+test('a one-pixel target stays inside its bounds and a clamped pointer stops input', () => {
+  assert.deepEqual(center([3839, 1619, 1, 1]), [3839, 1619])
+  assert.throws(() => checkPosition([3840, 1620], { x: 3839, y: 1619 }), /Pointer reached/)
+})
+
+test('the final pointer motion always emits a frame, even after focus warped to the target', () => {
+  const outputs = () => [{ x: -1920 }, { x: 0 }]
+  for (const x of [-1920, -1, 0, 2880, 3839]) {
+    for (const at of [{ x: 100, y: 80 }, { x, y: 405 }]) {
+      const { start, dx, dy } = pointerMotion(x, 405, at, outputs)
+      assert.ok(dx || dy)
+      assert.ok(start.x >= -1920 && start.x < 3840)
+      assert.deepEqual([start.x + dx, start.y + dy], [x, 405])
+    }
+  }
+})
+
+test('global drag destinations stay independent of the workspace before focus', () => {
+  assert.deepEqual(resolveTarget('100,150', { destination: true }), { kind: 'point', point: [100, 150], window: null })
 })
 
 test('parseBox accepts x,y,w,h and rejects empty sizes', () => {

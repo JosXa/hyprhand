@@ -146,11 +146,22 @@ def match_top_level(window, candidates):
     return (active or sized or [None])[0] if len(candidates) > 1 else candidates[0]
 
 
-def describe(node, path, origin, root_size, states, role):
-    bounds = window_extents(node)
-    if not bounds or bounds[2] <= 0 or bounds[3] <= 0:
+def desktop_bounds(window, root, bounds):
+    if not bounds or not root or root[2] <= 1 or root[3] <= 1 or bounds[2] <= 0 or bounds[3] <= 0:
         return None
-    if bounds[0] + bounds[2] <= 0 or bounds[1] + bounds[3] <= 0 or bounds[0] >= root_size[0] or bounds[1] >= root_size[1]:
+    ox, oy, width, height = window["bounds"]
+    x, y, w, h = bounds
+    sx, sy = (width / root[2], height / root[3]) if window["xwayland"] else (1, 1)
+    left, top = max(0, int(x * sx + 0.5)), max(0, int(y * sy + 0.5))
+    right, bottom = min(width, int((x + w) * sx + 0.5)), min(height, int((y + h) * sy + 0.5))
+    if right <= left or bottom <= top:
+        return None
+    return [ox + left, oy + top, right - left, bottom - top]
+
+
+def describe(node, path, window, root, states, role):
+    bounds = desktop_bounds(window, root, window_extents(node))
+    if not bounds:
         return None
     name = (safe(lambda: node.name, "") or "").strip()
     description = (safe(lambda: node.description, "") or "").strip()
@@ -162,7 +173,7 @@ def describe(node, path, origin, root_size, states, role):
         "role": role,
         "name": name,
         "path": path,
-        "bounds": [origin[0] + bounds[0], origin[1] + bounds[1], bounds[2], bounds[3]],
+        "bounds": bounds,
         "interactive": bool(interesting),
     }
     if description and description != name:
@@ -184,8 +195,6 @@ def describe(node, path, origin, root_size, states, role):
 
 def walk_window(window, top_level, deadline):
     index, root, root_bounds, _ = top_level
-    origin = window["bounds"][:2]
-    root_size = (root_bounds[2], root_bounds[3])
     elements = []
     stack = [(root, [index], 0)]
     visited = 0
@@ -201,7 +210,7 @@ def walk_window(window, top_level, deadline):
             continue
         role = safe(lambda: node.getRoleName(), "") or ""
         if depth > 0:
-            element = describe(node, path, origin, root_size, states, role)
+            element = describe(node, path, window, root_bounds, states, role)
             if element:
                 element["window"] = window["id"]
                 elements.append(element)
@@ -252,10 +261,10 @@ def dump(request):
     return result
 
 
-def resolve(request):
+def locate(request):
     pid, path = request["pid"], request["path"]
     for app_pid, app in apps_by_pid({pid}):
-        node = safe(lambda: app.getChildAtIndex(path[0]))
+        root = node = safe(lambda: app.getChildAtIndex(path[0]))
         for child_index in path[1:]:
             node = safe(lambda n=node, i=child_index: n.getChildAtIndex(i)) if node else None
         if not node:
@@ -263,8 +272,21 @@ def resolve(request):
         role = safe(lambda: node.getRoleName(), "")
         name = (safe(lambda: node.name, "") or "").strip()
         if role == request.get("role") and name == request.get("name", name):
-            return node
+            return root, node
     raise LookupError("Element is stale; run observe again")
+
+
+def resolve(request):
+    return locate(request)[1]
+
+
+def whereabouts(request):
+    root, node = locate(request)
+    states = state_names(node)
+    bounds = desktop_bounds(request["window"], window_extents(root), window_extents(node))
+    if not bounds or (states and not {"visible", "showing"} <= states):
+        bounds = None
+    return {"ok": True, "bounds": bounds}
 
 
 def act(request):
@@ -320,7 +342,7 @@ def read(request):
     return {"ok": True, "text": text_content(node), "states": sorted(state_names(node)), "value": value_of(node)}
 
 
-COMMANDS = {"dump": dump, "act": act, "set-text": set_text, "set-value": set_value, "focus": focus, "read": read}
+COMMANDS = {"dump": dump, "whereabouts": whereabouts, "act": act, "set-text": set_text, "set-value": set_value, "focus": focus, "read": read}
 
 
 def main():
