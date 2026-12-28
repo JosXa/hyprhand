@@ -8,7 +8,8 @@ Give your coding agent hands on your [Hyprland](https://hyprland.org) desktop. I
 
 ## What it feels like
 
-- **Every agent gets its own cursor.** Each one has a color and a name tag, ripples where it clicks, and fades out when its agent goes quiet. Several agents can work at once, and you can still tell who did what.
+- **Every agent gets its own cursor.** Follow the colored trail when an agent points something out. When it moves your mouse, its cursor snaps to the confirmed position. A double click makes two ripples. A ring shows when the agent holds a button during a drag.
+- **An agent can point out a control while you use it.** Arrows, outlines and notes let clicks through. Labels move to make room for each other. A guide attached to a control follows it as you scroll.
 - **You keep your mouse.** Most clicks and text go through the accessibility tree, so background windows get used without stealing your pointer or focus. For physical clicks, hyprhand checks the target again after moving the pointer and returns the pointer afterward. During keyboard typing, it watches for focus changes and stops if another window or a launcher takes focus.
 - **Agents describe what they want.** "Click the Send button" goes to [TypeSafe Jev](https://docs.typesafe.ai), a fast decision model. Jev picks the matching control in about 0.2 s, or finds it on a screenshot when an app has no accessibility. Jev also answers yes/no questions about the screen and can drive short step sequences on its own. Your main agent spends its tokens on thinking instead of squinting at screenshots.
 - **It records itself.** `hyprhand record` captures the screen, cursors included, which is how the demo above was made.
@@ -64,6 +65,21 @@ Or register it as an MCP server:
 ```
 
 The skill teaches the agent the rest. If you want to look yourself, run `hyprhand help`.
+
+## Point something out
+
+<!-- CLI options in src/cli/table.blood and guide lifetime in src/cursors/guide.blood -->
+Run `hyprhand --agent finn observe --interactive` and pick a control from the list. If the slider is `e10`, these commands show a numbered arrow, replace it with a note, then clear it:
+
+```bash
+hyprhand --agent finn guide e10 --id sun --step 2 --label "Sun size"
+hyprhand --agent finn guide e10 --id sun --style note --label "Radius in pixels"
+hyprhand --agent finn guide --clear --id sun
+```
+
+Guides fade after six seconds by default. Set `--seconds` to a value from 0.5 to 60. Use `--style outline` to highlight a control, or `guide --clear` to remove all of that agent's guides. Screenshots omit the overlay. Recordings include it.
+
+Set `HYPRHAND_REDUCED_MOTION=1` to skip animated travel and trails. The cursor still tracks a drag.
 
 ## Good to know
 

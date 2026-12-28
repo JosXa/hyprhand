@@ -41,7 +41,9 @@ pub fn main() -> u8 fails { std.sys.IoError, hyprhand.wayland.Error } {
         let argv: Vec<str> = []
         while std.sys.Env.arg(argv.len()) is .Some(word) { argv.push(word) }
         if argv.len() == 3 && argv[0] == "overlay" {
-            hyprhand.cursors.serve(argv[1], argv[2])?
+            let session = hyprhand.session.open_session() catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
+            if session.display_socket() != argv[2] { return 1 }
+            hyprhand.cursors.serve(argv[1], argv[2], session)?
             return 0
         }
         let line = hyprhand.cli.parse_line(argv, hyprhand.cli.commands())

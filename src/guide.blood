@@ -1,0 +1,38 @@
+namespace hyprhand.commands
+
+fn Call.guide(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    let clear = c.given.flag("clear")
+    let id = c.given.text("id") ?? (if clear { "" } else { "main" })
+    let step = c.given.number("step")
+    let style = c.need("style")
+    let seconds = c.given.number("seconds") ?? 6.0
+    if style != "outline" && style != "arrow" && style != "note" { fail hyprhand.problem("Use arrow, outline or note") }
+    if step is .Some(n) { if n < 1.0 || n > 99.0 || n.round() != n { fail hyprhand.problem("Use a step number from 1 to 99") } }
+    if seconds < 0.5 || seconds > 60.0 { fail hyprhand.problem("Guides last between 0.5 and 60 seconds") }
+    let guide = hyprhand.cursors.Guide {
+        id: id.clone(), style: style, step: if step is .Some(n) { .Some(n.to_u64()) } else { .None },
+        box: hyprhand.Box { x: 0, y: 0, w: 0, h: 0 }, anchor: .None,
+    }
+    if !clear {
+        if id.trim() == "" { fail hyprhand.problem("Give this guide a name with --id") }
+        let target = c.me.aim(c.need("target"), c.given.text("in"))?
+        let hit = hyprhand.input.locate(target, true)?
+        guide.box = hit.bounds ?? hyprhand.Box { x: hit.x - 16, y: hit.y - 16, w: 32, h: 32 }
+        if target.window is .Some(w) {
+            if target.bounds is .Some(_) || c.given.text("in") is .Some(_) {
+                guide.anchor = .Some(hyprhand.cursors.Anchor {
+                    address: w.address.clone(), pid: w.pid, origin: w.bounds, whole: target.element is .None && target.bounds is .Some(_),
+                    element: if target.element is .Some(e) { .Some(e.handle()) } else { .None },
+                })
+            }
+        }
+    }
+    let message = hyprhand.cursors.Message {
+        agent: .Some(c.me.agent.name.clone()), color: .Some(c.me.agent.color.clone()), guide: .Some(guide),
+        seconds: .Some(seconds), label: c.given.text("label"), ..hyprhand.cursors.order(if clear { "clear" } else { "guide" }),
+    }
+    if switched_off("HYPRHAND_CURSOR") { fail hyprhand.problem("HYPRHAND_CURSOR is disabled") }
+    let reply = hyprhand.cursors.ask(c.session.state_dir(), c.session.display_socket(), message, OVERLAY_PATIENCE) catch { e => fail hyprhand.problem(e.message()) }
+    if !reply.ok { fail hyprhand.problem(reply.error ?? "Could not show guide") }
+    .Data(hyprhand.json.object([("id", hyprhand.json.words(id)), ("cleared", hyprhand.json.flag(clear))]))
+}

@@ -1,0 +1,88 @@
+namespace hyprhand.cursors
+
+test "physical motion interrupts a flight immediately and only a delivered click pulses" {
+    let h = host(0)
+    h.join(3)
+    let fly = message(r#"{"op":"fly","agent":"Mira","from":[20,20],"to":[720,500],"label":"Find"}"#)?
+    assert told(h.hear(3, std.json.encode(fly), 0).letters, 3) == [true]
+    let _ = h.turn(160 * MS)
+    let c = h.stage.cursors[0]
+    assert c.x > 20.0 && c.x < 720.0
+    assert trail(c, 160 * MS).len() == 6
+    let snap = message(r#"{"op":"move","agent":"Mira","to":[10,80],"travel_ms":0}"#)?
+    assert told(h.hear(3, std.json.encode(snap), 160 * MS).letters, 3) == [true]
+    assert h.stage.cursors[0].x == 10.0 && h.stage.cursors[0].y == 80.0
+    assert h.stage.cursors[0].label is .None && h.stage.cursors[0].ripples.len() == 0
+    assert h.turn(300 * MS).letters.len() == 0
+    assert trail(h.stage.cursors[0], 300 * MS).len() == 0
+    let double = Message { op: "double", ..snap }
+    let _ = h.hear(3, std.json.encode(double), 310 * MS)
+    assert h.stage.cursors[0].ripples.len() == 2
+    let _ = h.turn(310 * MS + RIPPLE)
+    assert h.stage.cursors[0].ripples.len() == 1
+    let _ = h.turn(465 * MS + RIPPLE)
+    assert h.stage.cursors[0].ripples.len() == 0
+}
+
+test "reduced motion skips flight and trails; short typing stays legible until another action" {
+    let s = stage()
+    let fly = message(r#"{"op":"fly","from":[1,2],"to":[900,100],"reduced":true}"#)?
+    assert s.show(fly, 5, 0) == [Answer { ticket: 5, x: 900, y: 100 }]
+    assert trail(s.cursors[0], 25 * MS).len() == 0
+    let _ = s.show(order("type"), 2, 0)
+    let _ = s.show(order("typed"), 3, 10 * MS)
+    assert s.cursors[0].typing_until == 600 * MS
+    let _ = s.show(order("scroll down"), 4, 90 * MS)
+    assert s.cursors[0].typing_until == 0
+    assert s.changes_between(100 * MS, 101 * MS)
+}
+
+fn note(agent: str, id: str, x: i64) -> Message {
+    let guide = Guide { id: id.clone(), style: "arrow", step: .Some(1), anchor: .None, box: hyprhand.Box { x: x, y: 18, w: 42, h: 38 } }
+    Message { agent: .Some(agent.clone()), guide: .Some(guide), label: .Some("ab"), ..order("guide") }
+}
+
+test "an old tracker result cannot displace a replacement or another agent's mark" {
+    let s = stage()
+    s.annotate(note("Mira", "size", 100), 0)
+    let before = s.guides.clone()
+    before[0].box = .None
+    s.annotate(note("Mira", "size", 240), 1)
+    s.annotate(note("Finn", "size", 360), 1)
+    s.annotate(note("Mira", "palette", 450), 2)
+    assert !s.apply_positions(before)
+    assert s.guides.len() == 3 && s.guides[0].box == .Some(s.guides[0].guide.box)
+    s.annotate(Message { op: "clear", ..note("Mira", "size", 0) }, 3)
+    assert s.guides.len() == 2
+    s.annotate(Message { op: "clear", ..note("Mira", "", 0) }, 4)
+    assert s.guides.len() == 1 && s.guides[0].agent == "Finn"
+    assert s.cursors.len() == 0
+    assert s.changes_between(5 * SECOND, 6 * SECOND)
+    let _ = s.step(6 * SECOND + 1)
+    assert s.guides.len() == 0
+}
+
+test "corner labels fit one display and leave the other agent and target readable" {
+    let s = stage()
+    let _ = s.show(message(r#"{"op":"move","agent":"aa","label":"aaa","to":[780,30]}"#)?, 2, 0)
+    let _ = s.show(message(r#"{"op":"move","agent":"bb","label":"ab","to":[740,28]}"#)?, 3, 0)
+    let p = painter(.Some(hyprhand.drawing.open_font(square_font())?))
+    let v = View { x: 0.0, y: 0.0, width: 800.0, height: 600.0, scale: 1.3333 }
+    let tags = p.labels(s, v, 0)
+    assert tags.len() == 2 && !tags[0].box.crosses(tags[1].box)
+    for tag in tags {
+        assert tag.box.x >= 8.0 && tag.box.y >= 8.0 && tag.box.x + tag.box.w <= 792.0
+        assert !tag.box.crosses(rect(736.0, 24.0, 48.0, 10.0))
+    }
+    assert p.labels(s, View { x: 800.0, ..v }, 0).len() == 0
+}
+
+test "two long labels at the export button stack when every nearby position overlaps" {
+    let v = View { x: 0.0, y: 0.0, width: 1440.0, height: 810.0, scale: 1.3333334 }
+    let blocked: Vec<Rect> = [rect(1304.0, 30.0, 32.0, 32.0), rect(1369.0, 30.0, 32.0, 32.0)]
+    let first = v.position(rect(1299.0, 25.0, 20.0, 24.0), 122.0, 32.0, blocked, false)
+    blocked.push(first.grow(6.0))
+    let second = v.position(rect(1364.0, 25.0, 20.0, 24.0), 154.0, 32.0, blocked, false)
+    assert !second.crosses(first)
+    assert second.x + second.w <= 1432.0 && second.y >= 8.0
+}

@@ -1,0 +1,112 @@
+namespace hyprhand.cursors
+
+const TEXT_SIZE: f64 = 14.0
+const WHITE: u32 = 0xffffff
+
+@derive(Copy)
+struct Rect { x: f64, y: f64, w: f64, h: f64 }
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x: x, y: y, w: w, h: h } }
+
+fn rectangle(box: hyprhand.Box) -> Rect { rect(box.x.to_f64(), box.y.to_f64(), box.w.to_f64(), box.h.to_f64()) }
+
+fn Rect.grow(r: Rect, d: f64) -> Rect { rect(r.x - d, r.y - d, r.w + 2.0 * d, r.h + 2.0 * d) }
+
+fn Rect.crosses(r: Rect, other: Rect) -> bool {
+    r.x < other.x + other.w && other.x < r.x + r.w && r.y < other.y + other.h && other.y < r.y + r.h
+}
+
+fn View.owns(v: View, x: f64, y: f64) -> bool { v.x <= x && x < v.x + v.width && v.y <= y && y < v.y + v.height }
+
+struct Tag { box: Rect, name: str, text: str, color: u32, alpha: f64, badge: str, key: bool, arrow: Option<Rect> }
+
+fn View.position(v: View, target: Rect, width: f64, height: f64, blocked: Vec<Rect>, arrow: bool) -> Rect {
+    let gap = if arrow { 52.0 } else { 14.0 }
+    let right = target.x + target.w + gap
+    let left = target.x - width - gap
+    let above = target.y - height - gap
+    let below = target.y + target.h + gap
+    let middle = target.x + (target.w - width) / 2.0
+    let candidates: Vec<(f64, f64)> = [(right, below), (left, below), (right, above), (left, above), (middle, below), (middle, above),
+        (right, target.y - height / 2.0), (left, target.y - height / 2.0)]
+    for other in blocked {
+        let x = target.x + target.w / 2.0 - width / 2.0
+        candidates.push((x, other.y + other.h + 2.0))
+        candidates.push((x, other.y - height - 2.0))
+    }
+    let best = rect(0.0, 0.0, width, height)
+    let score = 1.0e20
+    for (x, y) in candidates {
+        let safe_x = x.clamp(v.x + 8.0, v.x + (v.width - width - 8.0).max(8.0))
+        let safe_y = y.clamp(v.y + 8.0, v.y + (v.height - height - 8.0).max(8.0))
+        let box = rect(safe_x, safe_y, width, height)
+        let cost = (x - safe_x).abs() + (y - safe_y).abs() + ((safe_y - below).abs().min((safe_y - above).abs())) * 0.5
+        if box.crosses(target) { cost += 50000.0 }
+        for other in blocked { if box.crosses(other) { cost += 10000.0 } }
+        if cost < score { best = box; score = cost }
+        if score == 0.0 { break }
+    }
+    best
+}
+
+fn fit(font: hyprhand.drawing.Font, text: str, room: f64) -> str {
+    if room < font.width("…", TEXT_SIZE) { return "" }
+    let short = hyprhand.a11y.clip(text, 80)
+    if short.len() == text.len() && font.width(short, TEXT_SIZE) <= room { return short }
+    let value = ""
+    let width = font.width("…", TEXT_SIZE)
+    for c in short.chars() {
+        width += (font.advance(font.glyph(c.to_u64()) ?? 0) ?? 0.0) * TEXT_SIZE
+        if width > room { break }
+        value.push_char(c)
+    }
+    "$value…"
+}
+
+fn Tag.place(mut tag: Tag, v: View, font: hyprhand.drawing.Font, target: Rect, mut blocked: Vec<Rect>, arrow: bool) {
+    let side = if tag.badge == "" { 32.0 } else { 48.0 }
+    let room = (v.width - 16.0 - side).min(420.0)
+    tag.name = fit(font, tag.name, room)
+    let name_width = font.width(tag.name, TEXT_SIZE)
+    let space = if tag.name == "" { 0.0 } else { 9.0 }
+    tag.text = fit(font, tag.text, room - name_width - space)
+    let extra = if tag.text == "" { 0.0 } else { space + font.width(tag.text, TEXT_SIZE) }
+    let width = (name_width + extra).ceil() + side
+    tag.box = v.position(target, width, if tag.badge == "" { 32.0 } else { 36.0 }, blocked, arrow)
+    blocked.push(tag.box.grow(6.0))
+}
+
+fn Mark.alpha(mark: Mark, now: i64) -> f64 {
+    ((now - mark.began).to_f64() / 160_000_000.0).min((mark.until - now).to_f64() / 220_000_000.0).clamp(0.0, 1.0)
+}
+
+fn Painter.labels(p: Painter, s: Stage, v: View, now: i64) -> Vec<Tag> {
+    let .Some(font) = p.font else { return [] }
+    let blocked: Vec<Rect> = []
+    let tags: Vec<Tag> = []
+    for c in s.cursors {
+        blocked.push(rect(c.x - 5.0, c.y - 5.0, 32.0, 32.0))
+        for h in c.highlights { if h.w < v.width * 0.7 { blocked.push(rect(h.x, h.y, h.w, h.h)) } }
+    }
+    for g in s.guides { if g.box is .Some(b) { blocked.push(rectangle(b)) } }
+    for g in s.guides {
+        let .Some(b) = g.box else { continue }
+        let (x, y) = b.center()
+        if !v.owns(x.to_f64(), y.to_f64()) { continue }
+        if g.guide.style == "outline" && g.text == "" && g.guide.step is .None { continue }
+        let badge = if g.guide.step is .Some(n) { "$n" } else { "" }
+        let tag = Tag { name: "", text: if g.text == "" { g.agent.clone() } else { g.text.clone() }, box: rectangle(b),
+            color: g.color, alpha: g.alpha(now), badge: badge, key: false, arrow: if g.guide.style == "arrow" { .Some(rectangle(b)) } else { .None } }
+        tag.place(v, font, rectangle(b), mut blocked, g.guide.style == "arrow")
+        tags.push(tag)
+    }
+    for c in s.cursors {
+        if !v.owns(c.x, c.y) { continue }
+        let text = if c.typing_until > now { "Typing…" } else { c.label.clone() ?? "" }
+        let target = rect(c.x - 10.0, c.y - 10.0, 20.0, 24.0)
+        let tag = Tag { name: c.name.clone(), text: text, box: target, color: c.color, alpha: c.opacity(now), badge: "", key: c.action == "key", arrow: .None }
+        tag.place(v, font, target, mut blocked, false)
+        tags.push(tag)
+    }
+    tags
+}

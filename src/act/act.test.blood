@@ -28,6 +28,7 @@ pub layer hyprhand.hypr.Compositor.Calm: hyprhand.hypr.Compositor needs { std.sy
 }
 
 pub layer hyprhand.input.Hands.Diary: hyprhand.input.Hands needs { std.sys.Fs } {
+    fn slide(lease: hyprhand.input.Lease, button: hyprhand.input.Button, path: hyprhand.input.Path) fails { hyprhand.Problem } { log("slide") }
     fn move_to(lease: hyprhand.input.Lease, x: i64, y: i64) fails { hyprhand.Problem } {
         std.sys.write_text("/pointer", "{\"x\": $x, \"y\": $y}") catch { _ => fail hyprhand.problem("no pointer") }
     }
@@ -186,6 +187,8 @@ test "a moved window invalidates a coordinate but an element follows the window"
         let (outcome, sent) = clicked(hyprhand.target.Aim { element: .None, ..target.clone() }, "")
         assert outcome.contains("moved, so nothing was sent")
         assert sent == ""
+        let refreshed = hyprhand.input.keyboard_hit(hyprhand.target.Aim { element: .None, ..target.clone() })?
+        assert refreshed.x == 700 && refreshed.y == 150
         assert clicked(target, "") == ("pointer", "pointer;")
         assert hyprhand.hypr.pointer()? == (610, 65)
     }

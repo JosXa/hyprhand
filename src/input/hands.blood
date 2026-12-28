@@ -36,6 +36,14 @@ pub fn locate(target: hyprhand.target.Aim, visible: bool) -> Hit needs { hyprhan
     hit
 }
 
+pub fn keyboard_hit(target: hyprhand.target.Aim) -> Hit needs { hyprhand.hypr.Compositor, hyprhand.a11y.Desktop } fails { hyprhand.Problem } {
+    if target.element is .Some(_) { return locate(target, true)? }
+    let .Some(w) = target.window else { fail hyprhand.no_window("No window for keyboard input") }
+    let live = still_there(w)?
+    let (x, y) = live.bounds.center()
+    Hit { x: x, y: y, bounds: .None, visible: live.visible }
+}
+
 fn verify_position(x: i64, y: i64) needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     let (at_x, at_y) = hyprhand.hypr.pointer()?
     if x != at_x || y != at_y { fail hyprhand.problem("Pointer reached $at_x,$at_y instead of $x,$y; stopped before sending more input") }
@@ -161,12 +169,17 @@ pub fn Lease.drag(lease: Lease, from: hyprhand.target.Aim, to: hyprhand.target.A
     needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop }
     fails { hyprhand.Problem }
 {
-    if lease.nested { fail hyprhand.problem("drag is unavailable in a nested Hyprland session: wlrctl cannot hold a button down") }
     let start = lease.move_to(from)?
     pause(50)
     let end = locate(to, true)?
     let Spot { hit } = lease.confirm(from, start)?
     let path = Path { from_x: hit.x, from_y: hit.y, to_x: end.x, to_y: end.y, millis: millis }
+    if lease.nested {
+        on_pressed(hit, end)
+        Hands.slide(lease, button, path)?
+        check_drop(path)?
+        return (hit, end)
+    }
     lease.holding(.Buttons { codes: [button.code()] }) {
         pause(80)
         on_pressed(hit, end)
@@ -178,6 +191,10 @@ pub fn Lease.drag(lease: Lease, from: hyprhand.target.Aim, to: hyprhand.target.A
 fn finish_drag(lease: Lease, path: Path) needs { std.sys.Clock, Hands, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     follow(lease, path)?
     pause(80)
+    check_drop(path)?
+}
+
+fn check_drop(path: Path) needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     let (x, y) = hyprhand.hypr.pointer()?
     if x != path.to_x || y != path.to_y {
         fail hyprhand.problem("Drag ended at $x,$y instead of ${path.to_x},${path.to_y}. Check the drop before retrying.")

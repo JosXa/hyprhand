@@ -1,0 +1,105 @@
+namespace hyprhand.cursors
+
+const TRACK_INTERVAL: i64 = 125_000_000
+
+@derive(std.Json)
+pub struct Anchor {
+    address: str
+    pid: u64
+    origin: hyprhand.Box
+    element: Option<hyprhand.a11y.Target>
+    whole: bool
+}
+
+@derive(std.Json)
+pub struct Guide {
+    id: str
+    style: str
+    step: Option<u64>
+    box: hyprhand.Box
+    anchor: Option<Anchor>
+}
+
+pub struct Mark {
+    agent: str
+    color: u32
+    text: str
+    guide: Guide
+    box: Option<hyprhand.Box>
+    began: i64
+    until: i64
+}
+
+fn Stage.annotate(mut s: Stage, m: Message, now: i64) {
+    let .Some(g) = m.guide else { return }
+    let name = m.agent.clone() ?? "agent"
+    s.guides.retain({ old => old.agent != name || (g.id != "" && old.guide.id != g.id) })
+    if m.op == "clear" { return }
+    let lifetime = ((m.seconds ?? 6.0).clamp(0.5, 60.0) * SECOND.to_f64()).to_i64()
+    s.guides.push(Mark {
+        agent: name, color: parse_color(m.color ?? ""), text: m.label.clone() ?? "", guide: g.clone(), box: .Some(g.box),
+        began: now, until: now + lifetime,
+    })
+}
+
+fn Guide.follow(g: Guide, windows: Vec<hyprhand.hypr.Window>) -> Option<hyprhand.Box>
+    needs { hyprhand.a11y.Desktop } fails { hyprhand.a11y.ActionError }
+{
+    let .Some(a) = g.anchor else { return .Some(g.box) }
+    for w in windows {
+        if w.address != a.address || w.pid != a.pid { continue }
+        if !w.visible { return .None }
+        if a.element is .Some(e) { return .Some(hyprhand.a11y.whereabouts(e, w)?) }
+        if a.whole { return .Some(w.bounds) }
+        return .Some(hyprhand.Box { x: g.box.x + w.bounds.x - a.origin.x, y: g.box.y + w.bounds.y - a.origin.y, ..g.box })
+    }
+    fail .Stale
+}
+
+fn refresh(mut marks: Vec<Mark>) needs { hyprhand.hypr.Compositor, hyprhand.a11y.Desktop } {
+    let .Ok(windows) = try hyprhand.hypr.list_windows(true) else {
+        for i in 0..marks.len() { marks[i].box = .None }
+        return
+    }
+    for i in 0..marks.len() {
+        let g = marks[i].guide
+        let .Some(a) = g.anchor else { continue }
+        if !windows.any({ w => w.address == a.address && w.pid == a.pid }) { marks[i].until = 0; continue }
+        marks[i].box = (try g.follow(windows)).ok() ?? .None
+    }
+}
+
+fn follow_guides(session: hyprhand.session.Session, requests: std.sync.Channel<Vec<Mark>>, replies: std.sync.Channel<Vec<Mark>>)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    provide { hyprhand.hypr.Compositor.Live(session.command_socket()), hyprhand.a11y.Desktop.Live(session.bus.clone(), session.uid) } {
+        loop {
+            let .Ok(marks) = try requests.recv() else { return }
+            refresh(mut marks)
+            if replies.send(move marks) is .Err(_) { return }
+        }
+    }
+}
+
+fn Stage.apply_positions(mut s: Stage, marks: Vec<Mark>) -> bool {
+    let changed = false
+    for m in marks {
+        for i in 0..s.guides.len() {
+            if s.guides[i].began != m.began || s.guides[i].agent != m.agent || s.guides[i].guide.id != m.guide.id { continue }
+            if m.until == 0 { s.guides[i].until = 0; changed = true }
+            if s.guides[i].box != m.box { changed = true; s.guides[i].box = m.box }
+        }
+    }
+    changed
+}
+
+fn Host.track(mut h: Host, now: i64, requests: std.sync.Channel<Vec<Mark>>, replies: std.sync.Channel<Vec<Mark>>) -> bool {
+    let changed = false
+    while replies.try_recv() is .Ok(marks) { if h.stage.apply_positions(marks) { changed = true } }
+    if now >= h.next_track && h.stage.guides.len() > 0 {
+        h.next_track = now + TRACK_INTERVAL
+        let anchors = [g.clone() for g in h.stage.guides if g.guide.anchor is .Some(_) && g.until > now]
+        if anchors.len() > 0 { let _ = requests.try_send(move anchors) }
+    }
+    changed
+}

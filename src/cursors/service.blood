@@ -12,14 +12,14 @@ pub layer Cursors.Off: Cursors {
     fn begin(message: Message) {}
 }
 
-pub struct Troupe { directory: str, display: str, name: str, color: str, complains: bool }
+pub struct Troupe { directory: str, display: str, name: str, color: str, reduced: bool, complains: bool }
 
 fn Troupe.signed(t: Troupe, message: Message) -> Message needs { hyprhand.hypr.Compositor } {
     let from: Option<Vec<f64>> = match try hyprhand.hypr.pointer() {
         .Ok((x, y)) => .Some([x.to_f64(), y.to_f64()]),
         .Err(_) => .None,
     }
-    Message { agent: .Some(t.name.clone()), color: .Some(t.color.clone()), from: from, ..message.clone() }
+    Message { agent: .Some(t.name.clone()), color: .Some(t.color.clone()), from: from, reduced: .Some(t.reduced), ..message.clone() }
 }
 
 fn Troupe.show(t: Troupe, message: Message)

@@ -114,6 +114,21 @@ pub fn commands() -> Vec<Command> {
             ],
         },
         Command {
+            name: "guide",
+            summary: "Show a temporary, click-through guide on a target without moving the pointer. Replace by id or clear your own guides.",
+            positional: ["target"],
+            options: [
+                text("target", "eN, window or x,y"),
+                text("in", "Window for relative coordinates"),
+                text("label", "Short note beside the target"),
+                text("style", "arrow, outline or note").or("arrow"),
+                number("step", "Numbered badge from 1 to 99"),
+                text("id", "Name of the guide to update (default: main)"),
+                number("seconds", "Lifetime from 0.5 to 60 seconds").or("6"),
+                flag("clear", "Remove this agent's guides, or only the specified --id"),
+            ],
+        },
+        Command {
             name: "drag",
             summary: "Drag with the real pointer from one target to another",
             positional: [],

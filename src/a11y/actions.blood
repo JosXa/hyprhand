@@ -1,5 +1,6 @@
 namespace hyprhand.a11y
 
+@derive(std.Json)
 pub struct Target { pid: u64, path: Vec<u64>, role: str, name: str }
 
 pub enum ActionError {

@@ -259,7 +259,7 @@ pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
         let output = o.outputs[i].clone()
         if !output.swap.stale || output.width == 0 || output.height == 0 { continue }
         let at = o.sheet_for(output)?
-        let view = View { x: output.x.to_f64(), y: output.y.to_f64(), scale: output.scale.to_f64() / 120.0 }
+        let view = View { x: output.x.to_f64(), y: output.y.to_f64(), width: output.width.to_f64(), height: output.height.to_f64(), scale: output.scale.to_f64() / 120.0 }
         let whole = Area { x0: 0, y0: 0, x1: o.sheets[at].width.to_i64(), y1: o.sheets[at].height.to_i64() }
         let current = if visible { merge([a.overlap(whole) for a in o.painter.areas(stage, view, now)]) } else { [] }
         let .Some(k) = o.outputs[i].swap.begin(visible, current.len() > 0) else { continue }

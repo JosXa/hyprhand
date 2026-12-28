@@ -13,7 +13,7 @@ pub fn OverlayError.message(e: OverlayError) -> str {
 }
 
 pub fn order(op: str) -> Message {
-    Message { op: op.clone(), agent: .None, color: .None, label: .None, from: .None, to: .None, bounds: .None, seconds: .None, travel_ms: .None, straight: .None }
+    Message { op: op.clone(), agent: .None, color: .None, label: .None, from: .None, to: .None, bounds: .None, seconds: .None, travel_ms: .None, reduced: .None, guide: .None, straight: .None }
 }
 
 fn converse(fd: std.os.Fd, message: Message, deadline: i64) -> Option<Reply>

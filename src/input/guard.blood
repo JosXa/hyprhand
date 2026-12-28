@@ -13,6 +13,7 @@ fn let_go(move lease: Lease) needs { std.sys.Fs } {
 }
 
 pub service Hands {
+    fn slide(lease: Lease, button: Button, path: Path) fails { hyprhand.Problem };
     fn move_to(lease: Lease, x: i64, y: i64) fails { hyprhand.Problem };
     fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem };
     fn type_text(lease: Lease, text: str, window: str) fails { hyprhand.Problem };

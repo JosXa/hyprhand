@@ -88,7 +88,7 @@ fn Daemon.sweep(mut d: Daemon) needs { std.sys.Net, std.sys.Poll } {
     }
 }
 
-fn Daemon.run(mut d: Daemon)
+fn Daemon.run(mut d: Daemon, requests: std.sync.Channel<Vec<Mark>>, replies: std.sync.Channel<Vec<Mark>>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.wayland.Kernel, std.Unsafe }
     fails { hyprhand.wayland.Error }
 {
@@ -98,6 +98,7 @@ fn Daemon.run(mut d: Daemon)
     while !d.host.quitting {
         d.sweep()
         let now = std.sys.Clock.now().to_i64()
+        if d.host.track(now, requests, replies) { d.overlay.redraw() }
         d.act_on(d.host.turn(now))
         d.overlay.draw(d.host.stage, d.host.visible, now)?
         d.deliver(d.host.confirm(d.overlay.is_settled(), now))
@@ -120,8 +121,8 @@ fn open_door(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix } fails { 
     std.sys.Unix.listen_with_mode(path, 32, 384)?
 }
 
-pub fn serve(directory: str, display: str)
-    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, hyprhand.wayland.Kernel, std.Unsafe }
+pub fn serve(directory: str, display: str, session: hyprhand.session.Session)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, hyprhand.wayland.Kernel, std.Unsafe, std.tasks.Tasks }
     fails { hyprhand.wayland.Error, std.sys.IoError }
 {
     let path = socket_path(directory)
@@ -142,7 +143,18 @@ pub fn serve(directory: str, display: str)
         overlay: move overlay, listener: move listener, poller: move poller, clients: Vec.new_linear<Client>(),
         host: host(std.sys.Clock.now().to_i64()), next_id: 2,
     }
-    let outcome = try d.run()
+    let requests = std.sync.Channel.new<Vec<Mark>>(1)
+    let replies = std.sync.Channel.new<Vec<Mark>>(1)
+    let outcome = scope {
+        let worker = fork { follow_guides(session, requests, replies) }
+        let result = try d.run(requests, replies)
+        std.sync.Channel.close(requests)
+        std.sync.Channel.close(replies)
+        std.tasks.Task.cancel(move worker)
+        result
+    }
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move replies)
     let Daemon { overlay: screen, listener: door, poller: queue, clients, host: _, next_id: _ } = move d
     std.sys.Fs.remove_tree(path) catch { _ => {} }
     hang_up(move door)

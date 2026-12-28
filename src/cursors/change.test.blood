@@ -26,7 +26,7 @@ fn every_change_is_announced(mut t: std.Tape) -> bool {
                 op: op.clone(), agent: .Some(["Ada", "Grace"][t.pick(2)].clone()), color: .None, label: .None, from: .Some([0.0, 0.0]),
                 to: if travels { .Some([t.pick(2000).to_f64(), 10.0]) } else { .None },
                 bounds: if op != "highlight" { .None } else { .Some([1.0, 1.0, 9.0, 9.0]) },
-                seconds: .Some(0.5), travel_ms: .None, straight: .Some(t.bool()),
+                seconds: .Some(0.5), travel_ms: .None, reduced: .None, guide: .None, straight: .Some(t.bool()),
             }
             let _ = s.show(m, 1, now)
         }
@@ -46,7 +46,7 @@ test "no wake changes the picture without announcing it" {
 
 test "a resting cursor announces nothing until it fades" {
     let s = stage()
-    let _ = s.show(Message { op: "move", agent: .Some("Ada"), color: .None, label: .None, from: .None, to: .Some([5.0, 5.0]), bounds: .None, seconds: .None, travel_ms: .None, straight: .None }, 1, 0)
+    let _ = s.show(Message { op: "move", agent: .Some("Ada"), color: .None, label: .None, from: .None, to: .Some([5.0, 5.0]), bounds: .None, seconds: .None, travel_ms: .None, reduced: .None, guide: .None, straight: .None }, 1, 0)
     assert !s.changes_between(0, LINGER - 1)
     assert s.changes_between(0, LINGER)
 }

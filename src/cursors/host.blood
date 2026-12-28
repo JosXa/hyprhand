@@ -17,16 +17,16 @@ pub struct Heard { letters: Vec<Letter>, redraw: bool }
 
 struct Guest { id: u64, hold: Hold }
 
-pub struct Host { stage: Stage, guests: Vec<Guest>, visible: bool, quitting: bool, stepped_at: i64, busy_at: i64 }
+pub struct Host { stage: Stage, guests: Vec<Guest>, visible: bool, quitting: bool, stepped_at: i64, busy_at: i64, next_track: i64 }
 
-pub fn host(now: i64) -> Host { Host { stage: stage(), guests: [], visible: true, quitting: false, stepped_at: now, busy_at: now } }
+pub fn host(now: i64) -> Host { Host { stage: stage(), guests: [], visible: true, quitting: false, stepped_at: now, busy_at: now, next_track: now } }
 
 fn done() -> Reply { Reply { ok: true, at: .None, agents: .None, error: .None } }
 
 fn refusal(why: str) -> Reply { Reply { ok: false, at: .None, agents: .None, error: .Some(why.clone()) } }
 
 fn arrivals(answers: Vec<Answer>) -> Vec<Letter> {
-    answers.map({ a => Letter { to: a.ticket, reply: Reply { at: .Some([a.x, a.y]), ..done() } } })
+    [Letter { to: a.ticket, reply: Reply { at: .Some([a.x, a.y]), ..done() } } for a in answers if a.ticket != 0]
 }
 
 fn only(to: u64, reply: Reply) -> Heard { Heard { letters: [Letter { to: to, reply: reply.clone() }], redraw: false } }
@@ -61,7 +61,17 @@ pub fn Host.hear(mut h: Host, from: u64, line: str, now: i64) -> Heard {
             letters.push(Letter { to: from, reply: done() })
             Heard { letters: letters, redraw: true }
         },
-        "move" | "click" | "type" | "highlight" => Heard { letters: arrivals(h.stage.show(message, from, now)), redraw: true },
+        "guide" | "clear" => {
+            if message.guide is .None { return only(from, refusal("missing guide")) }
+            h.stage.annotate(message, now)
+            Heard { letters: [Letter { to: from, reply: done() }], redraw: true }
+        },
+        "fly" | "drag" => {
+            let letters = arrivals(h.stage.show(message, 0, now))
+            letters.push(Letter { to: from, reply: done() })
+            Heard { letters: letters, redraw: true }
+        },
+        "move" | "click" | "type" | "highlight" | "double" | "key" | "typed" | "drop" | "value" | "scroll up" | "scroll down" | "scroll left" | "scroll right" => Heard { letters: arrivals(h.stage.show(message, from, now)), redraw: true },
         _ => only(from, refusal("unknown cursor operation ${message.op}")),
     }
 }
@@ -73,7 +83,7 @@ pub fn Host.turn(mut h: Host, now: i64) -> Heard {
     let visible = !h.is_hiding()
     let flipped = visible != h.visible
     h.visible = visible
-    if h.stage.cursors.len() > 0 || h.guests.len() > 0 { h.busy_at = now }
+    if h.stage.cursors.len() > 0 || h.stage.guides.len() > 0 || h.guests.len() > 0 { h.busy_at = now }
     Heard { letters: letters, redraw: moved || flipped }
 }
 
@@ -92,6 +102,7 @@ pub fn Host.is_over(h: Host, now: i64) -> bool { h.quitting || now - h.busy_at >
 pub fn Host.wake(h: Host, now: i64) -> i64 {
     if h.visible == h.is_hiding() { return now }
     let wake = if h.stage.next_change(now) is .Some(change) { std.num.max(change, now + FRAME) } else { h.busy_at + IDLE }
+    if h.stage.guides.any({ g => g.guide.anchor is .Some(_) }) { wake = std.num.min(wake, h.next_track) }
     for g in h.guests { if g.hold.deadline() is .Some(deadline) { wake = std.num.min(wake, deadline) } }
     wake
 }

@@ -77,14 +77,23 @@ fn busy_stage() -> Stage fails { std.json.Bad } {
 
 test "everything drawn lies inside the reported areas, and an area matches the full picture" {
     let s = busy_stage()?
+    check_tiles(s, true)?
+    let _ = s.show(message(r#"{"op":"fly","agent":"b","from":[20,215],"to":[345,230],"travel_ms":540}"#)?, 3, 0)
+    let _ = s.show(message(r#"{"op":"scroll down","agent":"a","to":[165,195]}"#)?, 4, 0)
+    s.annotate(note("a", "control", 235), 0)
+    let _ = s.step(300 * MS)
+    check_tiles(s, false)?
+}
+
+fn check_tiles(s: Stage, separate: bool) needs { std.test.Asserts } fails { svg.Error, hyprhand.drawing.BadFont } {
     let p = painter(.Some(hyprhand.drawing.open_font(square_font())?))
     for scale in [1.0f64, 1.3333, 2.0] {
-        let v = View { x: 10.0, y: 5.0, scale: scale }
+        let v = View { x: 10.0, y: 5.0, width: 700.0 / scale, height: 600.0 / scale, scale: scale }
         let whole = Area { x0: 0, y0: 0, x1: 700, y1: 600 }
         let now = 300 * MS
         let picture = p.paint(s, v, whole, now)?
         let areas = p.areas(s, v, now)
-        assert areas.len() > 1
+        if separate { assert areas.len() > 1 }
         let inked = 0u64
         for y in 0i64..600 {
             for x in 0i64..700 {

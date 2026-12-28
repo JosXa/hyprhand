@@ -1,13 +1,5 @@
 namespace hyprhand.cursors
 
-const TEXT_SIZE: f64 = 13.333
-const PILL_X: f64 = 24.0
-const PILL_Y: f64 = 27.0
-const PAD_X: f64 = 11.0
-const PAD_Y: f64 = 5.0
-const POINTER: [(f64, f64); 4] = [(2.0, 2.0), (25.0, 11.5), (14.6, 14.9), (11.3, 25.3)]
-const WHITE: u32 = 0xffffff
-
 @derive(Copy, Eq, Show)
 pub struct Area { x0: i64, y0: i64, x1: i64, y1: i64 }
 
@@ -39,7 +31,7 @@ pub fn merge(areas: Vec<Area>) -> Vec<Area> {
 }
 
 @derive(Copy)
-pub struct View { x: f64, y: f64, scale: f64 }
+pub struct View { x: f64, y: f64, width: f64, height: f64, scale: f64 }
 
 fn View.area(v: View, x0: f64, y0: f64, x1: f64, y1: f64) -> Area {
     Area {
@@ -52,66 +44,147 @@ pub struct Painter { font: Option<hyprhand.drawing.Font>, pen: hyprhand.drawing.
 
 pub fn painter(move font: Option<hyprhand.drawing.Font>) -> Painter { Painter { font: move font, pen: hyprhand.drawing.pen() } }
 
-fn Cursor.caption(c: Cursor, now: i64) -> str {
-    let text = ""
-    if c.label is .Some(label) { text = "  $label" }
-    if now < c.typing_until { text = "$text  typing…" }
-    text
+fn Painter.rounded(mut p: Painter, mut b: hyprhand.drawing.Brush, r: Rect, radius: f64, color: u32, alpha: f64) {
+    svg.build_rect_path(mut p.pen.path, r.x, r.y, r.w, r.h, radius, radius)
+    p.pen.fill(mut b, hyprhand.drawing.tint(color, alpha))
 }
 
-fn Painter.pill_size(p: Painter, c: Cursor, now: i64) -> (f64, f64) {
-    let .Some(font) = p.font else { return (0.0, 0.0) }
-    let width = font.width(c.name, TEXT_SIZE) + font.width(c.caption(now), TEXT_SIZE)
-    (width.ceil() + 2.0 * PAD_X, ((font.ascent - font.descent) * TEXT_SIZE).ceil() + 2.0 * PAD_Y)
+fn Painter.dot(mut p: Painter, mut b: hyprhand.drawing.Brush, x: f64, y: f64, radius: f64, color: u32, alpha: f64) {
+    svg.build_ellipse_path(mut p.pen.path, x, y, radius, radius)
+    p.pen.fill(mut b, hyprhand.drawing.tint(color, alpha))
 }
 
-fn trace_pointer(mut path: svg.PathBuf) {
+fn Painter.tag(mut p: Painter, mut b: hyprhand.drawing.Brush, tag: Tag) {
+    let r = tag.box
+    let mid = r.y + r.h / 2.0
+    let a = tag.alpha
+    if tag.arrow is .Some(target) { p.arrow(mut b, r, target, tag.color, a) }
+    let radius = if tag.name == "" { 10.0 } else { r.h / 2.0 }
+    for d in [2.0f64, 4.0] { p.rounded(mut b, rect(r.x - d, r.y - d + 2.0, r.w + d * 2.0, r.h + d * 2.0), radius + d, 0, 0.095 * a) }
+    p.rounded(mut b, r, radius, 0x12141a, a * 0.97)
+    p.pen.stroke(mut b, 1.0, hyprhand.drawing.tint(WHITE, 0.24 * a))
+    let start = r.x + 20.0
+    if tag.badge == "" { p.dot(mut b, r.x + 11.0, mid, 3.8, tag.color, a) }
+    else { p.dot(mut b, r.x + 18.0, mid, 11.5, tag.color, a); start = r.x + 36.0 }
+    let .Some(font) = p.font else { return }
+    let base = mid + (font.ascent + font.descent) * TEXT_SIZE * 0.5
+    if tag.badge != "" {
+        let x = r.x + 18.0 - font.width(tag.badge, TEXT_SIZE) / 2.0
+        let _ = p.pen.write(mut b, font, TEXT_SIZE, tag.badge, x, base, hyprhand.drawing.tint(0x12141a, a))
+    }
+    if tag.name != "" {
+        start = p.pen.write(mut b, font, TEXT_SIZE, tag.name, start, base, hyprhand.drawing.tint(WHITE, a)) + 9.0
+    }
+    if tag.key && tag.text != "" {
+        svg.build_rect_path(mut p.pen.path, start - 4.0, r.y + 5.0, r.x + r.w - start - 3.0, r.h - 10.0, 4.0, 4.0)
+        p.pen.fill(mut b, hyprhand.drawing.tint(WHITE, 0.13 * a))
+        p.pen.stroke(mut b, 1.0, hyprhand.drawing.tint(WHITE, 0.4 * a))
+    }
+    let _ = p.pen.write(mut b, font, TEXT_SIZE, tag.text, start, base, hyprhand.drawing.tint(if tag.name == "" || tag.key { WHITE } else { 0xd5d9e2 }, a))
+}
+
+fn Painter.arrow(mut p: Painter, mut b: hyprhand.drawing.Brush, label: Rect, target: Rect, color: u32, alpha: f64) {
+    let x = (target.x + target.w / 2.0).clamp(label.x + 10.0, label.x + label.w - 10.0)
+    let y = (target.y + target.h / 2.0).clamp(label.y + 8.0, label.y + label.h - 8.0)
+    let dx = x.clamp(target.x, target.x + target.w) - x
+    let dy = y.clamp(target.y, target.y + target.h) - y
+    let length = dx.hypot(dy)
+    if length < 20.0 { return }
+    let (u, v) = (dx / length, dy / length)
+    let (tx, ty) = (x + dx - u * 5.0, y + dy - v * 5.0)
+    p.pen.path.clear()
+    p.pen.path.move_to(x, y)
+    p.pen.path.line_to(tx, ty)
+    p.pen.path.move_to(tx - 11.0 * u - 7.0 * v, ty - 11.0 * v + 7.0 * u)
+    p.pen.path.line_to(tx, ty)
+    p.pen.path.line_to(tx - 11.0 * u + 7.0 * v, ty - 11.0 * v - 7.0 * u)
+    p.pen.stroke(mut b, 5.5, hyprhand.drawing.tint(0x12141a, 0.68 * alpha))
+    p.pen.stroke(mut b, 3.2, hyprhand.drawing.tint(color, alpha))
+}
+
+fn trace_pointer(mut path: svg.PathBuf, angle: f64, scale: f64) {
     path.clear()
-    path.move_to(POINTER[0].0, POINTER[0].1)
-    for i in 1..4 { path.line_to(POINTER[i].0, POINTER[i].1) }
+    path.move_to(0.0, 0.0)
+    for (x, y) in [(23.0f64, 9.5f64), (12.6, 12.9), (9.3, 23.3)] {
+        path.line_to((x * angle.cos() - y * angle.sin()) * scale, (x * angle.sin() + y * angle.cos()) * scale)
+    }
     path.close()
 }
 
-fn Painter.pill(mut p: Painter, mut b: hyprhand.drawing.Brush, c: Cursor, alpha: f64, now: i64) {
-    let (width, height) = p.pill_size(c, now)
-    if width == 0.0 { return }
-    for (spread, shadow) in [(4.0f64, 0.06f64), (2.0, 0.1)] {
-        let radius = height / 2.0 + spread
-        svg.build_rect_path(mut p.pen.path, PILL_X - spread, PILL_Y - spread + 2.0, width + 2.0 * spread, height + 2.0 * spread, radius, radius)
-        p.pen.fill(mut b, hyprhand.drawing.tint(0, shadow * alpha))
+fn trail(c: Cursor, now: i64) -> Vec<(f64, f64, f64)> {
+    let dots: Vec<(f64, f64, f64)> = []
+    if c.reduced { return dots }
+    let .Some(t) = (if c.travel is .Some(_) { c.travel } else { c.wake }) else { return dots }
+    for j in 0i64..6 {
+        let at = now - (6 - j) * 20_000_000
+        if at <= t.began || at >= t.began + t.duration { continue }
+        let (x, y) = t.position(t.progress(at))
+        dots.push((x, y, 0.25 + 0.15 * j.to_f64()))
     }
-    svg.build_rect_path(mut p.pen.path, PILL_X, PILL_Y, width, height, height / 2.0, height / 2.0)
-    p.pen.fill(mut b, hyprhand.drawing.tint(0x121214, 0.94 * alpha))
-    p.pen.stroke(mut b, 1.0, hyprhand.drawing.tint(WHITE, 0.14 * alpha))
-    let .Some(font) = p.font else { return }
-    let baseline = PILL_Y + PAD_Y + font.ascent * TEXT_SIZE
-    let end = p.pen.write(mut b, font, TEXT_SIZE, c.name, PILL_X + PAD_X, baseline, hyprhand.drawing.tint(WHITE, alpha))
-    let _ = p.pen.write(mut b, font, TEXT_SIZE, c.caption(now), end, baseline, hyprhand.drawing.tint(WHITE, 0.65 * alpha))
+    dots
 }
 
 fn Painter.pointer(mut p: Painter, mut b: hyprhand.drawing.Brush, c: Cursor, v: View, now: i64) {
     let alpha = c.opacity(now)
     if alpha <= 0.0 { return }
+    for (x, y, weight) in trail(c, now) { p.dot(mut b, x, y, 4.2 * weight, c.color, alpha * weight * 0.83) }
     let world = b.tf
     let x = ((c.x - v.x) * v.scale).round() / v.scale + v.x
     let y = ((c.y - v.y) * v.scale).round() / v.scale + v.y
+    let angle = 0.0f64
+    let size = 1.0f64
+    if c.travel is .Some(t) {
+        if !t.straight && !c.reduced {
+            let weight = (3.14159265 * t.progress(now)).sin()
+            let (dx, dy) = (t.x1 - t.x0, t.y1 - t.y0)
+            angle = 0.20944 * weight * (dx - dy) / (dx.abs() + dy.abs()).max(1.0)
+            size += 0.05 * weight
+        }
+    }
+    if c.action == "drag" {
+        p.dot(mut b, x, y, 17.0, c.color, 0.27 * alpha)
+        p.pen.stroke(mut b, 2.0, hyprhand.drawing.tint(c.color, alpha))
+        size = 0.87
+    }
+    if c.action.starts_with("scroll") && now - c.last_active < RIPPLE {
+        let t = (now - c.last_active).to_f64() / RIPPLE.to_f64()
+        let (u, w): (f64, f64) = match c.action { "scroll up" => (0.0f64,-1.0f64), "scroll down" => (0.0,1.0), "scroll left" => (-1.0,0.0), _ => (1.0,0.0) }
+        for i in 0..3 {
+            let d = 14.0 + 8.0 * i.to_f64() + (if c.reduced { 0.0 } else { 9.0 * ease(t) })
+            let (tx, ty) = (x + u * d, y + w * d)
+            p.pen.path.clear()
+            p.pen.path.move_to(tx - 5.0 * u + 6.0 * w, ty - 5.0 * w - 6.0 * u)
+            p.pen.path.line_to(tx, ty)
+            p.pen.path.line_to(tx - 5.0 * u - 6.0 * w, ty - 5.0 * w + 6.0 * u)
+            p.pen.stroke(mut b, 3.0, hyprhand.drawing.tint(c.color, alpha * (1.0 - t * t)))
+        }
+    }
     b.tf = svg.tf_mul(world, svg.tf_translate(x, y + 1.5))
-    trace_pointer(mut p.pen.path)
+    trace_pointer(mut p.pen.path, angle, size)
     for (width, shadow) in [(13.0f64, 0.05f64), (10.0, 0.08), (7.5, 0.12)] { p.pen.stroke(mut b, width, hyprhand.drawing.tint(0, shadow * alpha)) }
     b.tf = svg.tf_mul(world, svg.tf_translate(x, y))
     p.pen.stroke(mut b, 6.5, hyprhand.drawing.tint(WHITE, alpha))
     p.pen.fill(mut b, hyprhand.drawing.tint(c.color, alpha))
     p.pen.stroke(mut b, 1.2, hyprhand.drawing.tint(c.color, alpha))
-    p.pill(mut b, c, alpha, now)
     b.tf = world
 }
 
+fn View.tile(v: View, r: Rect) -> Area { v.area(r.x, r.y, r.x + r.w, r.y + r.h) }
+
 pub fn Painter.areas(p: Painter, stage: Stage, v: View, now: i64) -> Vec<Area> {
     let areas: Vec<Area> = []
+    for tag in p.labels(stage, v, now) {
+        let area = v.tile(tag.box.grow(8.0))
+        if tag.arrow is .Some(r) { area = area.around(v.tile(r.grow(5.0))) }
+        areas.push(area)
+    }
+    for g in stage.guides {
+        if g.box is .Some(b) { if g.guide.style == "outline" { areas.push(v.tile(rectangle(b).grow(6.0))) } }
+    }
     for c in stage.cursors {
-        let (width, height) = p.pill_size(c, now)
-        areas.push(v.area(c.x - 8.0, c.y - 8.0, c.x + 36.0, c.y + 36.0))
-        if width > 0.0 { areas.push(v.area(c.x + PILL_X - 6.0, c.y + PILL_Y - 6.0, c.x + PILL_X + width + 6.0, c.y + PILL_Y + height + 8.0)) }
+        let reach = if c.action.starts_with("scroll") { 43.0 } else if c.action == "drag" { 20.0 } else { 8.0 }
+        areas.push(v.area(c.x - reach, c.y - reach, c.x + reach.max(38.0), c.y + reach.max(38.0)))
+        for (x, y, _) in trail(c, now) { areas.push(v.area(x - 6.0, y - 6.0, x + 6.0, y + 6.0)) }
         for r in c.ripples { areas.push(v.area(r.x - 35.0, r.y - 35.0, r.x + 35.0, r.y + 35.0)) }
         for h in c.highlights { areas.push(v.area(h.x - 2.0, h.y - 2.0, h.x + h.w + 2.0, h.y + h.h + 2.0)) }
     }
@@ -125,6 +198,13 @@ pub fn Painter.paint(mut p: Painter, stage: Stage, v: View, area: Area, now: i64
         a: v.scale, b: 0.0, c: 0.0, d: v.scale,
         e: -v.x * v.scale - area.x0.to_f64(), f: -v.y * v.scale - area.y0.to_f64(),
     })?
+    for g in stage.guides {
+        let .Some(box) = g.box else { continue }
+        if g.guide.style == "outline" {
+            p.rounded(mut b, rectangle(box).grow(3.0), 8.0, g.color, 0.11 * g.alpha(now))
+            p.pen.stroke(mut b, 2.5, hyprhand.drawing.tint(g.color, g.alpha(now)))
+        }
+    }
     for c in stage.cursors {
         for h in c.highlights {
             let fade = 1.0 - (((now - h.began).to_f64() / HIGHLIGHT.to_f64() - 0.6) / 0.4).max(0.0)
@@ -133,12 +213,14 @@ pub fn Painter.paint(mut p: Painter, stage: Stage, v: View, area: Area, now: i64
             p.pen.stroke(mut b, 2.0, hyprhand.drawing.tint(c.color, 0.9 * fade))
         }
         for r in c.ripples {
+            if now < r.began { continue }
             let progress = ((now - r.began).to_f64() / RIPPLE.to_f64()).clamp(0.0, 1.0)
-            let radius = 6.0 + 26.0 * ease(progress)
+            let radius = if c.reduced { 18.0 } else { 6.0 + 26.0 * ease(progress) }
             svg.build_ellipse_path(mut p.pen.path, r.x, r.y, radius, radius)
             p.pen.stroke(mut b, 3.0, hyprhand.drawing.tint(c.color, 0.75 * (1.0 - progress)))
         }
         p.pointer(mut b, c, v, now)
     }
+    for tag in p.labels(stage, v, now) { p.tag(mut b, tag) }
     b.canvas
 }
