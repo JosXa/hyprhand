@@ -4,9 +4,52 @@ const LAYOUT_SETTLE: i64 = 450_000_000
 
 pub struct Grip { window: Option<hyprhand.hypr.Window>, stay: bool, keyboard: bool }
 
+@derive(Copy, Eq, Show)
+pub struct Hit { x: i64, y: i64, bounds: Option<hyprhand.Box> }
+
+linear struct Spot { hit: Hit }
+
 struct Before { focused: Option<str>, x: i64, y: i64 }
 
 fn pause(millis: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: millis * 1_000_000 }) }
+
+fn still_there(window: hyprhand.hypr.Window) -> hyprhand.hypr.Window needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    let .Some(now) = window.found_in(hyprhand.hypr.list_windows(true)?) else { fail hyprhand.no_window("The window ${window.id} is gone, so nothing was sent; run observe again") }
+    now
+}
+
+pub fn locate(target: hyprhand.target.Aim, visible: bool) -> Hit needs { hyprhand.hypr.Compositor, hyprhand.a11y.Desktop } fails { hyprhand.Problem } {
+    let hit = Hit { x: target.x, y: target.y, bounds: target.bounds }
+    let .Some(window) = target.window else {
+        if target.element is .Some(_) { fail hyprhand.no_window("The window of this element is gone, so nothing was sent; run observe again") }
+        return hit
+    }
+    let now = still_there(window)?
+    if visible && !now.visible { fail hyprhand.problem("The window ${window.id} is hidden; run observe again") }
+    if target.element is .Some(element) {
+        let box = hyprhand.a11y.whereabouts(element.handle(), now) catch { e => fail hyprhand.problem(e.message()) }
+        let (x, y) = box.center()
+        return Hit { x: x, y: y, bounds: .Some(box) }
+    }
+    if now.bounds != window.bounds { fail hyprhand.problem("The window ${window.id} moved, so nothing was sent; run observe again") }
+    hit
+}
+
+fn verify_position(x: i64, y: i64) needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    let (at_x, at_y) = hyprhand.hypr.pointer()?
+    if x != at_x || y != at_y { fail hyprhand.problem("Pointer reached $at_x,$at_y instead of $x,$y; stopped before sending more input") }
+}
+
+fn Lease.confirm(lease: Lease, target: hyprhand.target.Aim, hit: Hit) -> Spot
+    needs { hyprhand.hypr.Compositor, hyprhand.a11y.Desktop } fails { hyprhand.Problem }
+    ensures { s => s.hit.x == hit.x && s.hit.y == hit.y }
+{
+    let now = locate(target, true)?
+    if hit.x != now.x || hit.y != now.y { fail hyprhand.problem("The target moved under the pointer; run observe again") }
+    hyprhand.hypr.assert_focus_available()?
+    verify_position(now.x, now.y)?
+    Spot { hit: now }
+}
 
 pub fn focus_problem(focused: Option<str>) -> hyprhand.Problem needs { hyprhand.hypr.Compositor } {
     let layers = (try hyprhand.hypr.layer_namespaces()).ok() ?? []
@@ -15,11 +58,10 @@ pub fn focus_problem(focused: Option<str>) -> hyprhand.Problem needs { hyprhand.
     hyprhand.problem("Keyboard focus is on $holder instead of the target window, so nothing more was sent. If a launcher or menu is open, it holds the keyboard (open layers: $open)")
 }
 
-pub fn assert_focus(window: Option<str>) needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+pub fn assert_focus(window: str) needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     hyprhand.hypr.assert_focus_available()?
-    let .Some(wanted) = window else { return }
     let focused = hyprhand.hypr.focused_address()?
-    if (focused ?? "") != wanted { fail focus_problem(focused) }
+    if (focused ?? "") != window { fail focus_problem(focused) }
 }
 
 fn Desk.layout_path(d: Desk) -> str { "${d.directory}/layout-settles-at" }
@@ -37,11 +79,10 @@ pub fn Desk.settle_layout(d: Desk) needs { std.sys.Fs, std.sys.Clock } {
 
 fn Grip.take(g: Grip) needs { std.sys.Clock, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     let .Some(window) = g.window else { return }
-    let .Some(now) = window.found_in(hyprhand.hypr.list_windows(true)?) else { fail hyprhand.no_window("The window ${window.id} is gone, so nothing was sent; run observe again") }
-    if !g.keyboard && now.bounds != window.bounds { fail hyprhand.problem("The window ${window.id} moved, so nothing was sent; run observe again") }
     if window.visible && !g.keyboard { return }
-    hyprhand.hypr.focus(window.address)?
-    pause(if window.visible { 60 } else { 120 })
+    let now = still_there(window)?
+    hyprhand.hypr.focus(now.address)?
+    pause(if now.visible { 60 } else { 120 })
 }
 
 fn remember() -> Before needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
@@ -49,103 +90,123 @@ fn remember() -> Before needs { hyprhand.hypr.Compositor } fails { hyprhand.Prob
     Before { focused: hyprhand.hypr.focused_address()?, x: x, y: y }
 }
 
-fn Desk.give_back(d: Desk, before: Before) needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor } {
+fn Desk.give_back(d: Desk, lease: Lease, before: Before) needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands } {
     pause(40)
     if before.focused is .Some(address) { let _ = try hyprhand.hypr.focus(address) }
-    let _ = try hyprhand.hypr.move_pointer(before.x, before.y)
+    let _ = try Hands.move_to(lease, before.x, before.y)
     d.mark_layout_change()
 }
 
-pub fn Desk.with_real_input(d: Desk, grip: Grip, action: || -> Result<(), hyprhand.Problem> from { action })
-    needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands }
-    fails { hyprhand.Problem }
+pub fn Lease.move_to(lease: Lease, target: hyprhand.target.Aim) -> Hit
+    needs { hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop } fails { hyprhand.Problem }
 {
-    d.with_input() {
-        let before: Option<Before> = if d.restores && !grip.stay { (try remember()).ok() } else { .None }
-        let taken = try grip.take()
-        let outcome: Result<(), hyprhand.Problem> = match taken { .Ok(_) => action(), .Err(e) => .Err(e.clone()) }
-        if before is .Some(b) { d.give_back(b) }
-        outcome
-    }?
+    let hit = locate(target, true)?
+    Hands.move_to(lease, hit.x, hit.y)?
+    verify_position(hit.x, hit.y)?
+    hit
 }
 
-pub fn Desk.click(d: Desk, x: i64, y: i64, button: Button, count: u64)
-    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
+pub fn Lease.click(lease: Lease, target: hyprhand.target.Aim, button: Button, count: u64) -> Hit
+    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop }
     fails { hyprhand.Problem }
+    requires count == 1 || count == 2
 {
-    hyprhand.hypr.assert_focus_available()?
-    hyprhand.hypr.move_pointer(x, y)?
+    let hit = lease.move_to(target)?
     pause(35)
-    Hands.send(.Click { button: button, count: count })?
+    let Spot { hit: now } = lease.confirm(target, hit)?
+    Hands.send(lease, .Click { button: button, count: count })?
+    now
 }
 
-pub struct Drag { from_x: i64, from_y: i64, to_x: i64, to_y: i64, button: Button, millis: i64 }
+fn Lease.holding(lease: Lease, held: Held, action: || -> Result<(), hyprhand.Problem> from { action }) needs { Hands } fails { hyprhand.Problem } {
+    Hands.send(lease, .Down { held: held.clone() })?
+    action()?
+    Hands.send(lease, .Up { held: held.clone() })?
+}
 
-fn Drag.length(path: Drag) -> i64 { std.num.max(path.millis, 1) * 1_000_000 }
+@derive(Copy)
+pub struct Path { from_x: i64, from_y: i64, to_x: i64, to_y: i64, millis: i64 }
 
-pub fn Drag.at(path: Drag, gone: i64) -> (i64, i64) {
+fn Path.length(path: Path) -> i64 { std.num.max(path.millis, 1) * 1_000_000 }
+
+fn is_between(value: i64, a: i64, b: i64) -> bool { value >= std.num.min(a, b) && value <= std.num.max(a, b) }
+
+pub fn Path.at(path: Path, gone: i64) -> (i64, i64)
+    requires gone >= 0
+    ensures { p => is_between(p.0, path.from_x, path.to_x) && is_between(p.1, path.from_y, path.to_y) }
+    ensures { p => gone < path.length() || (p.0 == path.to_x && p.1 == path.to_y) }
+{
     let t = std.num.min(gone, path.length()).to_f64() / path.length().to_f64()
     let x = path.from_x.to_f64() + (path.to_x - path.from_x).to_f64() * t
     let y = path.from_y.to_f64() + (path.to_y - path.from_y).to_f64() * t
     (x.round().to_i64(), y.round().to_i64())
 }
 
-pub fn Desk.drag(d: Desk, path: Drag, on_pressed: || -> () from { on_pressed })
-    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
-    fails { hyprhand.Problem }
-{
-    if d.nested { fail hyprhand.problem("drag is unavailable in a nested Hyprland session: wlrctl cannot hold a button down") }
-    hyprhand.hypr.assert_focus_available()?
-    hyprhand.hypr.move_pointer(path.from_x, path.from_y)?
-    pause(50)
-    let held = Held.Buttons { codes: [path.button.code()] }
-    Hands.send(.Down { held: held.clone() })?
-    pause(80)
-    on_pressed()
+fn follow(lease: Lease, path: Path) needs { std.sys.Clock, Hands, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     let began = std.sys.Clock.now().to_i64()
     loop {
         pause(8)
         let gone = std.sys.Clock.now().to_i64() - began
         let (x, y) = path.at(gone)
-        hyprhand.hypr.move_pointer(x, y)?
-        if gone >= path.length() { break }
+        Hands.move_to(lease, x, y)?
+        if gone >= path.length() { return verify_position(x, y)? }
     }
-    pause(80)
-    Hands.send(.Up { held: held })?
 }
 
-pub fn scroll(x: i64, y: i64, notch: Notch, amount: u64)
-    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
+pub fn Lease.drag(lease: Lease, from: hyprhand.target.Aim, to: hyprhand.target.Aim, button: Button, millis: i64, on_pressed: |Hit, Hit| -> () from { on_pressed }) -> (Hit, Hit)
+    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop }
     fails { hyprhand.Problem }
 {
-    hyprhand.hypr.move_pointer(x, y)?
+    if lease.nested { fail hyprhand.problem("drag is unavailable in a nested Hyprland session: wlrctl cannot hold a button down") }
+    let start = lease.move_to(from)?
+    pause(50)
+    let end = locate(to, true)?
+    let Spot { hit } = lease.confirm(from, start)?
+    let path = Path { from_x: hit.x, from_y: hit.y, to_x: end.x, to_y: end.y, millis: millis }
+    lease.holding(.Buttons { codes: [button.code()] }) {
+        pause(80)
+        on_pressed(hit, end)
+        let followed = try follow(lease, path)
+        pause(80)
+        followed
+    }?
+    (hit, end)
+}
+
+pub fn Lease.scroll(lease: Lease, target: hyprhand.target.Aim, notch: Notch, amount: u64) -> Hit
+    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop }
+    fails { hyprhand.Problem }
+{
+    let hit = lease.move_to(target)?
     pause(30)
+    let Spot { hit: now } = lease.confirm(target, hit)?
     for _ in 0..amount {
-        Hands.send(.Wheel { notch: notch })?
+        Hands.send(lease, .Wheel { notch: notch })?
         pause(20)
     }
+    now
 }
 
-pub fn press_keys(combos: Vec<Combo>, window: Option<str>) needs { hyprhand.hypr.Compositor, Hands } fails { hyprhand.Problem } {
+pub fn Lease.press_keys(lease: Lease, combos: Vec<Combo>, window: str) needs { hyprhand.hypr.Compositor, Hands } fails { hyprhand.Problem } {
     assert_focus(window)?
-    Hands.send(.Combos { combos: combos.clone() })?
+    Hands.send(lease, .Combos { combos: combos.clone() })?
 }
 
-pub fn Desk.press_physical_keys(d: Desk, chords: Vec<Vec<u64>>, window: Option<str>, hold_millis: i64)
+pub fn Lease.press_physical_keys(lease: Lease, chords: Vec<Vec<u64>>, window: str, hold_millis: i64)
     needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
-    if d.nested { fail hyprhand.problem("physical keys are unavailable in a nested Hyprland session") }
+    if lease.nested { fail hyprhand.problem("physical keys are unavailable in a nested Hyprland session") }
     for codes in chords {
         assert_focus(window)?
-        let held = Held.Keys { codes: codes.clone() }
-        Hands.send(.Down { held: held.clone() })?
-        pause(hold_millis)
-        Hands.send(.Up { held: held })?
+        lease.holding(.Keys { codes: codes.clone() }) {
+            pause(hold_millis)
+            .Ok(())
+        }?
         pause(40)
     }
 }
 
-pub fn type_text(text: str, window: Option<str>) needs { Hands } fails { hyprhand.Problem } {
-    if text.len() > 0 { Hands.type_text(text, window)? }
+pub fn Lease.type_text(lease: Lease, text: str, window: str) needs { Hands } fails { hyprhand.Problem } {
+    if text.len() > 0 { Hands.type_text(lease, text, window)? }
 }

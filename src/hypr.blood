@@ -182,7 +182,7 @@ pub fn Window.workspace_selector(w: Window) -> str {
 }
 
 pub fn Window.found_in(w: Window, windows: Vec<Window>) -> Option<Window> {
-    for other in windows { if other.address == w.address { return .Some(other.clone()) } }
+    for other in windows { if other.address == w.address && other.pid == w.pid { return .Some(other.clone()) } }
     .None
 }
 

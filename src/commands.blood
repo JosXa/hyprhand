@@ -357,7 +357,7 @@ pub fn invoke(name: str, input: Vec<hyprhand.cli.Entry>, chosen: Option<str>, ca
     provide {
         hyprhand.hypr.Compositor.Live(session.command_socket()),
         hyprhand.a11y.Desktop.Live(session.bus.clone(), session.uid),
-        hyprhand.input.Hands.Live(session.environment.clone(), session.event_socket(), session.nested),
+        hyprhand.input.Hands.Live(session.environment.clone(), session.event_socket(), session.display_socket(), session.nested),
         hyprhand.input.Hands.Noted(desk.clone()),
         hyprhand.capture.Camera.Grim(session.environment.clone()),
         hyprhand.capture.Camera.Unveiled(desk.clone())

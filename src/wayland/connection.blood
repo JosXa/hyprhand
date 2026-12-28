@@ -116,3 +116,28 @@ pub fn Connection.globals(mut c: Connection, timeout_ns: i64) -> (u32, Vec<Globa
     }
     (registry, globals)
 }
+
+pub fn Connection.bind(mut c: Connection, registry: u32, globals: Vec<Global>, interface: str, version: u32) -> u32
+    needs { std.sys.Net } fails { Error }
+{
+    for g in globals {
+        if g.interface != interface { continue }
+        let id = c.new_id()
+        c.send(request(registry, 0).uint(g.name).string(interface).uint(std.num.min(version, g.version)).uint(id))?
+        return id
+    }
+    fail Error.Missing(interface.clone())
+}
+
+pub fn flush_motion(display: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let c = connect(display)?
+    defer { Connection.close(move c) }
+    let (registry, globals) = c.globals(1_000_000_000)?
+    let manager = c.bind(registry, globals, "zwlr_virtual_pointer_manager_v1", 1)?
+    let pointer = c.new_id()
+    c.send(request(manager, 0).uint(0).uint(pointer))?
+    let now = (std.sys.Clock.now().to_i64() / 1_000_000).to_u32()
+    c.send(request(pointer, 0).uint(now).int(0).int(0))?
+    c.send(request(pointer, 4))?
+    let _ = c.round_trip(1_000_000_000)?
+}

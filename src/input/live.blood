@@ -53,7 +53,7 @@ fn type_watched(events: std.os.Fd, text: str, window: str, environment: Vec<str>
     needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
     fails { hyprhand.Problem }
 {
-    assert_focus(.Some(window.clone()))?
+    assert_focus(window)?
     let command = std.sys.Command { args: ["-d", "4", "--", text.clone()], env: .Some(environment.clone()), ..std.sys.command("wtype") }
     let typing = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { e => fail start_problem("wtype", e) }
     let received = std.bytes.Bytes.new()
@@ -79,22 +79,22 @@ fn type_watched(events: std.os.Fd, text: str, window: str, environment: Vec<str>
     if output.status != .Code(0) { fail hyprhand.problem("wtype failed: ${std.text.trim(output.stderr)}") }
 }
 
-pub layer Hands.Live(environment: Vec<str>, event_socket: str, nested: bool): Hands
+pub layer Hands.Live(environment: Vec<str>, event_socket: str, display: str, nested: bool): Hands
     needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
 {
-    fn send(stroke: Stroke) fails { hyprhand.Problem } { send_live(command_lines(stroke, nested), environment)? }
-    fn type_text(text: str, window: Option<str>) fails { hyprhand.Problem } { type_live(text, window, environment, event_socket)? }
+    fn move_to(lease: Lease, x: i64, y: i64) fails { hyprhand.Problem } {
+        hyprhand.hypr.move_pointer(x, y)?
+        hyprhand.wayland.flush_motion(display) catch { e => fail hyprhand.problem("Cannot send pointer motion: ${e.message()}") }
+    }
+    fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem } { send_live(command_lines(stroke, nested), environment)? }
+    fn type_text(lease: Lease, text: str, window: str) fails { hyprhand.Problem } { type_live(text, window, environment, event_socket)? }
 }
 
-fn type_live(text: str, window: Option<str>, environment: Vec<str>, event_socket: str)
+fn type_live(text: str, window: str, environment: Vec<str>, event_socket: str)
     needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
     fails { hyprhand.Problem }
 {
-    let .Some(address) = window else {
-        assert_focus(.None)?
-        return run_tool("wtype", ["-d", "4", "--", text.clone()], environment)?
-    }
     let events = std.sys.Unix.connect(event_socket) catch { e => fail hyprhand.problem("cannot watch the keyboard focus: $e") }
     defer { std.sys.Net.close(move events) catch { _ => {} } }
-    type_watched(events, text, address, environment)?
+    type_watched(events, text, window, environment)?
 }

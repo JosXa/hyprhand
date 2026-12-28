@@ -30,10 +30,11 @@ pub fn Me.aim(me: Me, reference: str, relative_to: Option<str>) -> hyprhand.targ
         .Element(id) => {
             let .Some(seen) = me.agent.last_observation() else { fail hyprhand.target.unknown_element(id, me.agent.name) }
             let .Some(element) = seen.element(id) else { fail hyprhand.target.unknown_element(id, me.agent.name) }
-            let aim = hyprhand.target.at_element(element, windows)
-            let .Some(window) = aim.window else { fail hyprhand.target.window_gone(id) }
-            let now = hyprhand.a11y.whereabouts(handle(element), window.bounds) catch { e => fail hyprhand.problem(e.message()) }
-            hyprhand.target.at_element(hyprhand.a11y.Element { bounds: now ?? element.bounds, ..element.clone() }, windows)
+            let observed = [w.clone() for w in seen.windows if w.id == element.window]
+            if observed.len() != 1 { fail hyprhand.target.window_gone(id) }
+            let .Some(live) = observed[0].found_in(windows) else { fail hyprhand.target.window_gone(id) }
+            let now = hyprhand.a11y.whereabouts(element.handle(), live) catch { e => fail hyprhand.problem(e.message()) }
+            hyprhand.target.at_element(hyprhand.a11y.Element { bounds: now, ..element.clone() }, [live])
         },
         .Point { x, y } => {
             let base: Option<hyprhand.hypr.Window> = if relative_to is .Some(needle) { .Some(window_named(needle, windows)?) } else { .None }
@@ -69,7 +70,7 @@ pub fn Me.observe(me: Me, look: Look) -> hyprhand.observation.Observation
         .Some(hyprhand.capture.choose_area(chosen, look.part, hyprhand.hypr.list_monitors()?)?)
     } else { .None }
     let shown: Vec<hyprhand.hypr.Window> = if chosen is .Some(w) { [w.clone()] } else { windows.clone() }
-    let read = [hyprhand.a11y.Window { id: w.id.clone(), pid: w.pid, title: w.title.clone(), bounds: w.bounds } for w in shown if w.visible || chosen is .Some(_)]
+    let read = [hyprhand.a11y.Window { id: w.id.clone(), pid: w.pid, title: w.title.clone(), bounds: w.bounds, xwayland: w.xwayland } for w in shown if w.visible || chosen is .Some(_)]
     let tree = hyprhand.a11y.dump(read) catch { e => fail hyprhand.problem(hyprhand.a11y.unreachable(e)) }
     let elements = hyprhand.observation.numbered(tree.elements, look.interactive_only)
     let millis = std.sys.Clock.wall().ns / 1_000_000

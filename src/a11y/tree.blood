@@ -76,7 +76,7 @@ pub fn States.names(s: States) -> Vec<str> {
     names
 }
 
-pub struct Window { id: str, pid: u64, title: str, bounds: hyprhand.Box }
+pub struct Window { id: str, pid: u64, title: str, bounds: hyprhand.Box, xwayland: bool }
 
 @derive(std.Json)
 pub struct Element {
@@ -164,9 +164,29 @@ pub fn match_top_level(window: Window, candidates: Vec<TopLevel>) -> Option<u64>
     sized
 }
 
+fn logical_edge(value: i64, root: i64, side: i64) -> i64
+    requires root > 0 && side > 0
+    ensures { edge => edge >= 0 && edge <= side }
+    ensures { edge => value > 0 || edge == 0 }
+    ensures { edge => value < root || edge == side }
+{
+    (std.num.max(0, std.num.min(value, root)).to_f64() * side.to_f64() / root.to_f64()).round().to_i64()
+}
+
+fn visible_bounds(window: hyprhand.Box, root: hyprhand.Box, inside: hyprhand.Box, xwayland: bool) -> Option<hyprhand.Box> {
+    if inside.w <= 0 || inside.h <= 0 || root.w <= 1 || root.h <= 1 || window.w <= 1 || window.h <= 1 { return .None }
+    let source = if xwayland { root } else { window }
+    let left = logical_edge(inside.x, source.w, window.w)
+    let top = logical_edge(inside.y, source.h, window.h)
+    let right = logical_edge(inside.x + inside.w, source.w, window.w)
+    let bottom = logical_edge(inside.y + inside.h, source.h, window.h)
+    if right <= left || bottom <= top { return .None }
+    .Some(hyprhand.Box { x: window.x + left, y: window.y + top, w: right - left, h: bottom - top })
+}
+
 fn describe(node: Node, path: Vec<u64>, window: Window, pid: u64, root: hyprhand.Box, states: States, role: str) -> Option<Element> needs { Desktop } {
-    let .Some(bounds) = node.extents() else { return .None }
-    if bounds.w <= 0 || bounds.h <= 0 || bounds.x + bounds.w <= 0 || bounds.y + bounds.h <= 0 || bounds.x >= root.w || bounds.y >= root.h { return .None }
+    let .Some(inside) = node.extents() else { return .None }
+    let .Some(bounds) = visible_bounds(window.bounds, root, inside, window.xwayland) else { return .None }
     let name = node.text_property("Name")
     let described = node.text_property("Description")
     let actions: Vec<str> = []
@@ -182,7 +202,7 @@ fn describe(node: Node, path: Vec<u64>, window: Window, pid: u64, root: hyprhand
         description: if described == "" || described == name { .None } else { .Some(clip(described, 200)) },
         name: name,
         path: path.clone(),
-        bounds: hyprhand.Box { x: window.bounds.x + bounds.x, y: window.bounds.y + bounds.y, w: bounds.w, h: bounds.h },
+        bounds: bounds,
         interactive: interactive,
         actions: actions,
         states: states.shown_names(),
@@ -312,12 +332,18 @@ pub fn dump(windows: Vec<Window>) -> Tree needs { Desktop, std.sys.Fs, std.sys.C
     tree
 }
 
-pub fn resolve(pid: u64, path: Vec<u64>, role: str, name: str) -> Option<Node> needs { Desktop } fails { hyprhand.dbus.Error } {
+struct Located { top: Node, node: Node }
+
+fn resolve(target: Target) -> Option<Located> needs { Desktop } fails { hyprhand.dbus.Error } {
+    if target.path.len() == 0 { return .None }
     for app in running_apps()? {
-        if app.pid != pid { continue }
-        let node: Option<Node> = .Some(app.node.clone())
-        for index in path { node = if node is .Some(parent) { parent.child(index) } else { .None } }
-        if node is .Some(found) { if found.role() == role && found.text_property("Name") == name { return .Some(found) } }
+        if app.pid != target.pid { continue }
+        let .Some(top) = app.node.child(target.path[0]) else { continue }
+        let node: Option<Node> = .Some(top.clone())
+        for i in 1..target.path.len() { node = if node is .Some(parent) { parent.child(target.path[i]) } else { .None } }
+        if node is .Some(found) {
+            if found.role() == target.role && found.text_property("Name") == target.name { return .Some(Located { top: top, node: found }) }
+        }
     }
     let _ = count_apps()?
     .None

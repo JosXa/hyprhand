@@ -5,9 +5,17 @@ const POINTER_ONLY: i64 = 2
 
 pub struct Desk { directory: str, signature: str, nested: bool, restores: bool }
 
+pub linear struct Lease { priv lock: std.sys.Fs.Lock, priv nested: bool }
+
+fn let_go(move lease: Lease) needs { std.sys.Fs } {
+    let Lease { lock, nested: _ } = move lease
+    std.sys.Fs.Lock.release(move lock)
+}
+
 pub service Hands {
-    fn send(stroke: Stroke) fails { hyprhand.Problem };
-    fn type_text(text: str, window: Option<str>) fails { hyprhand.Problem };
+    fn move_to(lease: Lease, x: i64, y: i64) fails { hyprhand.Problem };
+    fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem };
+    fn type_text(lease: Lease, text: str, window: str) fails { hyprhand.Problem };
 }
 
 @derive(std.Json, Eq)
@@ -54,38 +62,38 @@ fn Debt.pay(mut debt: Debt, held: Held) {
     }
 }
 
-fn Desk.send_noted(d: Desk, stroke: Stroke) needs { std.sys.Fs, Hands } fails { hyprhand.Problem } {
+fn Desk.send_noted(d: Desk, lease: Lease, stroke: Stroke) needs { std.sys.Fs, Hands } fails { hyprhand.Problem } {
     match stroke {
         .Down { held } => {
             let before = d.debt()?
             let owed = before.clone()
             owed.owe(held)
             d.record(owed)?
-            if (try Hands.send(stroke)) is .Err(e) {
+            if (try Hands.send(lease, stroke)) is .Err(e) {
                 if e.cause == .NeverRan { d.record(before)? }
                 fail e
             }
         }
         .Up { held } => {
-            Hands.send(stroke)?
+            Hands.send(lease, stroke)?
             let debt = d.debt()?
             debt.pay(held)
             d.record(debt)?
         }
-        _ => Hands.send(stroke)?,
+        _ => Hands.send(lease, stroke)?,
     }
 }
 
 pub layer Hands.Noted(desk: Desk): Hands needs { std.sys.Fs, Hands } {
-    fn send(stroke: Stroke) fails { hyprhand.Problem } { desk.send_noted(stroke)? }
+    fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem } { desk.send_noted(lease, stroke)? }
     ..
 }
 
-fn Desk.settle_debt(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor, Hands } fails { hyprhand.Problem } {
+fn Desk.settle_debt(d: Desk, lease: Lease) needs { std.sys.Fs, hyprhand.hypr.Compositor, Hands } fails { hyprhand.Problem } {
     let debt = d.debt()?
     let failure: Option<hyprhand.Problem> = .None
-    if debt.buttons.len() > 0 && (try Hands.send(.Up { held: .Buttons { codes: debt.buttons.clone() } })) is .Err(e) { failure = .Some(e) }
-    if debt.keys.len() > 0 && (try Hands.send(.Up { held: .Keys { codes: debt.keys.clone() } })) is .Err(e) { failure = .Some(e) }
+    if debt.buttons.len() > 0 && (try Hands.send(lease, .Up { held: .Buttons { codes: debt.buttons.clone() } })) is .Err(e) { failure = .Some(e) }
+    if debt.keys.len() > 0 && (try Hands.send(lease, .Up { held: .Keys { codes: debt.keys.clone() } })) is .Err(e) { failure = .Some(e) }
     if debt.hover {
         match try d.resume_hover() {
             .Ok(_) => {}
@@ -106,24 +114,30 @@ fn Desk.pause_hover(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor } fail
     hyprhand.hypr.set_follow_mouse(POINTER_ONLY)?
 }
 
-pub fn Desk.with_input<R>(d: Desk, action: || -> Result<R, hyprhand.Problem> from { action }) -> R
+pub fn Desk.with_real_input<R>(d: Desk, grip: Grip, action: |Lease| -> Result<R, hyprhand.Problem> from { action }) -> R
     needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
     let lock = std.sys.Fs.lock_path_within("${d.directory}/input", std.time.seconds(20)) catch {
         e => fail if e.kind == .TimedOut { hyprhand.problem("Another agent holds the input lock; try again") } else { hyprhand.problem("cannot take the input lock: $e") }
     }
-    defer { std.sys.Fs.Lock.release(move lock) }
-    if (try d.settle_debt()) is .Err(e) {
+    let lease = Lease { lock: move lock, nested: d.nested }
+    defer { let_go(move lease) }
+    if (try d.settle_debt(lease)) is .Err(e) {
         let left = d.debt()?
         if left.buttons.len() + left.keys.len() > 0 { fail hyprhand.problem("An earlier run left a button or key pressed and it cannot be released, so nothing was sent: $e") }
     }
     if (try d.pause_hover()) is .Err(e) {
-        let _ = try d.settle_debt()
+        let _ = try d.settle_debt(lease)
         fail e
     }
-    let outcome = action()
-    let settled = try d.settle_debt()
+    let before: Option<Before> = if d.restores && !grip.stay { (try remember()).ok() } else { .None }
+    let outcome: Result<R, hyprhand.Problem> = match try grip.take() {
+        .Ok(_) => action(lease),
+        .Err(e) => .Err(e.clone()),
+    }
+    if before is .Some(b) { d.give_back(lease, b) }
+    let settled = try d.settle_debt(lease)
     match outcome {
         .Err(e) => fail e,
         .Ok(value) => {

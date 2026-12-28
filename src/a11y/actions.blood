@@ -17,16 +17,25 @@ pub fn ActionError.message(e: ActionError) -> str {
     }
 }
 
-fn find(target: Target) -> Node needs { Desktop } fails { ActionError } {
-    let found = resolve(target.pid, target.path, target.role, target.name) catch { e => fail .Refused(unreachable(e)) }
-    let .Some(node) = found else { fail .Stale }
-    node
+pub fn Element.handle(e: Element) -> Target {
+    Target { pid: e.pid, path: e.path.clone(), role: e.role.clone(), name: e.name.clone() }
 }
 
-pub fn whereabouts(target: Target, window: hyprhand.Box) -> Option<hyprhand.Box> needs { Desktop } fails { ActionError } {
-    let node = find(target)?
-    let .Some(inside) = node.extents() else { return .None }
-    .Some(hyprhand.Box { x: window.x + inside.x, y: window.y + inside.y, w: inside.w, h: inside.h })
+fn locate(target: Target) -> Located needs { Desktop } fails { ActionError } {
+    let found = resolve(target) catch { e => fail .Refused(unreachable(e)) }
+    let .Some(pair) = found else { fail .Stale }
+    pair
+}
+
+fn find(target: Target) -> Node needs { Desktop } fails { ActionError } { locate(target)?.node }
+
+pub fn whereabouts(target: Target, window: hyprhand.hypr.Window) -> hyprhand.Box needs { Desktop } fails { ActionError } {
+    let pair = locate(target)?
+    if pair.node.states().hidden() { fail .Stale }
+    let .Some(inside) = pair.node.extents() else { fail .Stale }
+    let .Some(root) = pair.top.extents() else { fail .Stale }
+    let .Some(bounds) = visible_bounds(window.bounds, root, inside, window.xwayland) else { fail .Stale }
+    bounds
 }
 
 fn unsupported(reason: str) -> ActionError needs { Desktop } {

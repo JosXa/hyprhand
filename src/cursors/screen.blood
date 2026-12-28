@@ -42,28 +42,16 @@ pub linear struct Overlay {
     painter: Painter
 }
 
-fn bind(mut c: hyprhand.wayland.Connection, registry: u32, globals: Vec<hyprhand.wayland.Global>, interface: str, version: u32) -> u32
-    needs { std.sys.Net } fails { hyprhand.wayland.Error }
-{
-    for g in globals {
-        if g.interface != interface { continue }
-        let id = c.new_id()
-        c.send(hyprhand.wayland.request(registry, 0).uint(g.name).string(interface).uint(std.num.min(version, g.version)).uint(id))?
-        return id
-    }
-    fail hyprhand.wayland.Error.Missing(interface.clone())
-}
-
 fn find_services(mut c: hyprhand.wayland.Connection, registry: u32, globals: Vec<hyprhand.wayland.Global>) -> Services
     needs { std.sys.Net } fails { hyprhand.wayland.Error }
 {
     Services {
-        compositor: bind(mut c, registry, globals, "wl_compositor", 4)?,
-        shm: bind(mut c, registry, globals, "wl_shm", 1)?,
-        viewporter: bind(mut c, registry, globals, "wp_viewporter", 1)?,
-        fractions: bind(mut c, registry, globals, "wp_fractional_scale_manager_v1", 1)?,
-        positions: bind(mut c, registry, globals, "zxdg_output_manager_v1", 3)?,
-        layers: bind(mut c, registry, globals, "zwlr_layer_shell_v1", 4)?,
+        compositor: c.bind(registry, globals, "wl_compositor", 4)?,
+        shm: c.bind(registry, globals, "wl_shm", 1)?,
+        viewporter: c.bind(registry, globals, "wp_viewporter", 1)?,
+        fractions: c.bind(registry, globals, "wp_fractional_scale_manager_v1", 1)?,
+        positions: c.bind(registry, globals, "zxdg_output_manager_v1", 3)?,
+        layers: c.bind(registry, globals, "zwlr_layer_shell_v1", 4)?,
     }
 }
 

@@ -28,10 +28,10 @@ test "names that mean nothing are refused before any input" {
 }
 
 test "a drag moves in a straight line and ends on its target" {
-    let path = Drag { from_x: 10, from_y: 100, to_x: 110, to_y: 0, button: .Left, millis: 100 }
+    let path = Path { from_x: 10, from_y: 100, to_x: 110, to_y: 0, millis: 100 }
     assert path.at(0) == (10, 100)
     assert path.at(25_000_000) == (35, 75)
     assert path.at(100_000_000) == (110, 0)
     assert path.at(900_000_000) == (110, 0)
-    assert Drag { millis: 0, ..path }.at(1_000_000) == (110, 0)
+    assert Path { millis: 0, ..path }.at(1_000_000) == (110, 0)
 }
