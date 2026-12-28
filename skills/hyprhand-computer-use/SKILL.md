@@ -1,6 +1,6 @@
 ---
 name: hyprhand-computer-use
-description: Use when operating GUI apps on the user's Hyprland desktop (clicking, typing, reading app UIs, screenshots, window management) through the hyprhand CLI, including several agents working in parallel.
+description: Use when operating GUI apps on the user's Hyprland desktop (clicking, typing, reading app UIs, screenshots, window management, showing or checking on-screen guides) through the hyprhand CLI, including several agents working in parallel.
 ---
 
 # hyprhand: computer use on Hyprland
@@ -14,6 +14,8 @@ Prefer structured routes first: shell commands, app CLIs, browser automation, MC
 Pass `--agent NAME` on every call (or set `HYPRHAND_AGENT`). The name selects your cursor color, your element ids, and your remembered target window. Pick a short, stable name per task, such as `calc` or `courier`. Parallel agents must use different names. `--label` shows a few words of intent next to your cursor; clicks show the element name by default.
 
 To point something out, use `move` for your cursor alone or `guide` for a temporary arrow, outline or note. Both leave the user's pointer alone. The overlay lets clicks through. Keep working while it shows. Verify results before labeling them as complete.
+
+Check your active guides with `hyprhand --agent me guide --list`. Add `--id size` to check one. `bounds` and `labelBounds` use global logical `[x,y,width,height]`. `remainingMs` counts down to expiry. `presented` means the compositor reported a frame with that guide. For `hidden` or `unknown`, read `reason`. A window overlap can obscure the target even when the frame reached the screen. An empty list means no matching guides remain.
 
 ## Jev first
 
@@ -47,6 +49,7 @@ hyprhand --agent me observe [--window W] [--interactive] [--annotated [--region 
 hyprhand --agent me click eN|W|x,y [--in W] [--double] [--button right] [--physical] [--stay] [--label "Send"]
 hyprhand --agent me move eN|W|x,y [--label "Looking at totals"] [--physical]
 hyprhand --agent me guide eN|W|x,y [--in W] [--style arrow|outline|note] [--label "Sun size"] [--step 2] [--id size] [--seconds 6]
+hyprhand --agent me guide --list [--id size]
 hyprhand --agent me guide --clear [--id size]
 hyprhand --agent me type "text" [--into eN|W] [--append] [--submit] [--keyboard] [--stay]
 hyprhand --agent me key ctrl+l Return [--to W] [--stay] [--physical] [--hold ms]
@@ -68,7 +71,11 @@ hyprhand doctor
 
 `W` is a window id from `windows`/`observe` (`w1a2b`), an exact app class, or a regex on class or title. Coordinates are global layout pixels unless `--in W` makes them window-relative.
 
-Use `eN` to follow a control as it moves. Reuse a guide ID to replace it. Each agent has its own IDs. Guides expire after six seconds by default. `guide --clear` removes your guides. `HYPRHAND_REDUCED_MOTION=1` skips animated travel and trails.
+Use `eN` to follow a control as it moves. Reuse a guide ID to replace it. Each agent has its own IDs. Guides expire after six seconds by default. `guide --clear` removes your guides. `HYPRHAND_REDUCED_MOTION=1` skips trails and defaults to instant moves and straight drags.
+
+## Pointer motion
+
+Use `move --physical` to move the real pointer. Physical moves, approaches to clicks and drags follow a gentle curve by default (`natural`). Use `--motion quick` for a faster curve or `--motion straight` for lines, sliders and text selection. To disable travel for one call, pass `--motion instant` or `"motion":"instant"` in MCP. The next call returns to the default. If the user takes over during a drag, check where the item landed before retrying.
 
 ## How actions are delivered
 

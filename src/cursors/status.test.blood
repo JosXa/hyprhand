@@ -1,0 +1,80 @@
+namespace hyprhand.cursors
+
+test "guide list is a read of one agent's live guides even between expiry and the next paint" {
+    let h = host(0)
+    h.join(2)
+    h.stage.annotate(note("Iris", "sun", 10), 0)
+    h.stage.annotate(note("Nova", "sun", 200), 0)
+    h.stage.annotate(note("Iris", "size", 300), SECOND)
+    let query = std.json.encode(Message { agent: .Some("Iris"), ..order("list") })
+    let result = h.receive(2, query, 6 * SECOND, [])
+    assert !result.redraw && h.stage.guides.len() == 3
+    let .Some(rows) = result.letters[0].reply.guides else { assert false; return }
+    assert rows.len() == 1 && rows[0].id == "size"
+    assert rows[0].remaining_ms == 1000 && rows[0].bounds == .Some(h.stage.guides[2].guide.box)
+    assert rows[0].visibility == "unknown" && rows[0].reason == .Some("outputUnavailable")
+    let expired = h.receive(2, query, 7 * SECOND, [])
+    let decoded = std.json.decode<Reply>(std.json.encode(expired.letters[0].reply))?
+    assert decoded.ok && decoded.guides is .Some(_)
+    assert !h.receive(2, line("list"), 0, []).letters[0].reply.ok
+    let _ = h.hear(2, line("hide"), SECOND)
+    assert h.list_guides("Iris", SECOND, [])[0].reason == .Some("overlayHidden")
+}
+
+test "presentation feedback applies to the submitted guide bounds and never to its replacement" {
+    let h = host(0)
+    let n = note("Iris", "sun", 100)
+    h.stage.annotate(n, 0)
+    let out = Output {
+        global: 1, output: 2, position: 3, surface: 4, layer: 5, viewport: 6, fraction: 7, frame: 0, submitted_at: 0, swap: swap(),
+        x: 0, y: 0, width: 800, height: 600, scale: 160, guides: empty_frame(),
+    }
+    let p = painter(.Some(hyprhand.drawing.open_font(square_font())?))
+    let tags = p.labels(h.stage, out.view(), SECOND)
+    out.guides = GuideFrame { feedback: 8, state: "pending", placements: placements(h.stage, tags, out.view(), SECOND) }
+    let event = hyprhand.wayland.Event { object: 8, opcode: 1, body: [] }
+    out.guides.receive(hyprhand.wayland.Event { opcode: 0, ..event.clone() })
+    out.guides.receive(hyprhand.wayland.Event { object: 7, ..event.clone() })
+    assert h.list_guides("Iris", SECOND, [out.clone()])[0].visibility == "unknown"
+    out.guides.receive(event)
+    let seen = h.list_guides("Iris", SECOND, [out.clone()])[0]
+    assert seen.frame == "presented" && seen.visibility == "presented" && seen.label_bounds is .Some(_)
+    assert seen.step == .Some(1) && seen.label == "ab" && seen.style == "arrow"
+    h.stage.guides[0].reason = .Some("windowOverlap")
+    assert h.list_guides("Iris", SECOND, [out.clone()])[0].visibility == "unknown"
+    h.stage.annotate(n, SECOND)
+    assert h.list_guides("Iris", SECOND, [out.clone()])[0].reason == .Some("awaitingDraw")
+    out.guides.feedback = 9
+    out.guides.receive(hyprhand.wayland.Event { object: 9, opcode: 2, ..event })
+    assert out.guides.state == "discarded"
+    h.stage.annotate(note("Iris", "sun", -400), SECOND)
+    assert h.list_guides("Iris", SECOND, [out])[0].reason == .Some("offscreen")
+}
+
+test "a tracked guide stays listed when its window is on another workspace" {
+    let h = host(0)
+    h.stage.annotate(note("Nova", "sun", 10), 0)
+    let guide = h.stage.guides[0].guide
+    h.stage.guides[0].guide.anchor = .Some(Anchor { address: "0xaaaa0004", pid: 0, origin: guide.box, whole: true, element: .None })
+    let tracked = h.stage.guides.clone()
+    provide { hyprhand.hypr.Compositor.Scratchpad, hyprhand.a11y.Desktop.Notes } { refresh(mut tracked) }
+    assert h.stage.apply_positions(tracked)
+    let status = h.list_guides("Nova", 300 * MS, [])[0]
+    assert status.visibility == "hidden" && status.reason == .Some("otherWorkspace")
+    assert status.bounds is .None && status.label_bounds is .None && status.remaining_ms == 5700
+}
+
+test "a mapped but hidden group member keeps its guide until expiry; a closed one loses it" {
+    let h = host(0)
+    for address in ["0xaaaa0005", "0xaaaa0006"] {
+        h.stage.annotate(note("Nova", address, 10), 0)
+    }
+    for i in 0..2 {
+        let g = h.stage.guides[i].guide
+        h.stage.guides[i].guide.anchor = .Some(Anchor { address: g.id.clone(), pid: 0, origin: g.box, whole: true, element: .None })
+    }
+    provide { hyprhand.hypr.Compositor.Scratchpad, hyprhand.a11y.Desktop.Notes } { refresh(mut h.stage.guides) }
+    let rows = h.list_guides("Nova", SECOND, [])
+    assert rows.len() == 1 && rows[0].id == "0xaaaa0005"
+    assert rows[0].visibility == "hidden" && rows[0].reason == .Some("windowHidden")
+}

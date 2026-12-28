@@ -1,6 +1,24 @@
 namespace hyprhand.commands
 
+fn Call.list_guides(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    if c.given.flag("clear") || c.given.text("target") is .Some(_) {
+        fail hyprhand.problem("Use guide --list [--id NAME] separately from creating or clearing guides")
+    }
+    let name = c.me.agent.name
+    let query = hyprhand.cursors.Message { agent: .Some(name.clone()), ..hyprhand.cursors.order("list") }
+    let guides: Vec<hyprhand.cursors.GuideStatus> = []
+    if c.tell_overlay(query)? is .Some(reply) {
+        let .Some(found) = reply.guides else { fail hyprhand.problem(reply.error ?? "The running overlay does not support guide --list") }
+        guides = found.clone()
+    } else if std.sys.Fs.exists(hyprhand.cursors.socket_path(c.session.state_dir())) catch { e => fail hyprhand.problem("Cannot inspect the overlay: $e") } {
+        fail hyprhand.problem("The overlay did not return a guide list")
+    }
+    if c.given.text("id") is .Some(id) { guides.retain({ g => g.id == id }) }
+    .Data(hyprhand.json.object([("agent", hyprhand.json.words(name)), ("guides", hyprhand.json.of(guides)?)]))
+}
+
 fn Call.guide(c: Call) -> Outcome needs { World } fails { hyprhand.Problem } {
+    if c.given.flag("list") { return c.list_guides()? }
     let clear = c.given.flag("clear")
     let id = c.given.text("id") ?? (if clear { "" } else { "main" })
     let step = c.given.number("step")

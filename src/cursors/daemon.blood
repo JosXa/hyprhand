@@ -106,12 +106,15 @@ fn Daemon.run(mut d: Daemon, requests: std.sync.Channel<Vec<Mark>>, replies: std
         if d.host.is_over(now) { return }
         std.sys.Poll.wait(mut d.poller, mut events, .Some(std.num.max(d.host.wake(now) - now, 0).to_u64())) catch { e => fail .Io(e) }
         for event in events {
-            if event.token.raw == WAYLAND { d.overlay.receive()? }
+            if event.token.raw == WAYLAND {
+                d.overlay.receive()?
+                d.deliver(d.host.framed_samples(d.overlay.outputs))
+            }
             if event.token.raw == LISTENER { d.admit() }
             for i in 0..d.clients.len() {
                 if d.clients[i].id != event.token.raw { continue }
                 d.clients[i].read()
-                while d.clients[i].line() is .Some(line) { d.act_on(d.host.hear(event.token.raw, line, std.sys.Clock.now().to_i64())) }
+                while d.clients[i].line() is .Some(line) { d.act_on(d.host.receive(event.token.raw, line, std.sys.Clock.now().to_i64(), d.overlay.outputs)) }
             }
         }
     }

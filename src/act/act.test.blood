@@ -28,7 +28,10 @@ pub layer hyprhand.hypr.Compositor.Calm: hyprhand.hypr.Compositor needs { std.sy
 }
 
 pub layer hyprhand.input.Hands.Diary: hyprhand.input.Hands needs { std.sys.Fs } {
-    fn slide(lease: hyprhand.input.Lease, button: hyprhand.input.Button, path: hyprhand.input.Path) fails { hyprhand.Problem } { log("slide") }
+    fn prepare_motion() {}
+    fn travel(lease: hyprhand.input.Lease, button: Option<hyprhand.input.Button>, path: hyprhand.input.Path) fails { hyprhand.Problem } {
+        std.sys.write_text("/pointer", "{\"x\": ${path.to_x}, \"y\": ${path.to_y}}") catch { _ => fail hyprhand.problem("no pointer") }
+    }
     fn move_to(lease: hyprhand.input.Lease, x: i64, y: i64) fails { hyprhand.Problem } {
         std.sys.write_text("/pointer", "{\"x\": $x, \"y\": $y}") catch { _ => fail hyprhand.problem("no pointer") }
     }
@@ -61,7 +64,7 @@ pub layer hyprhand.a11y.Desktop.Moody: hyprhand.a11y.Desktop needs { std.sys.Fs,
 pub fn someone() -> Me {
     Me {
         agent: hyprhand.agent.Agent { name: "Ada", color: "#4299FF", state: "/run/agents", cache: "/cache", scratch: "/tmp" },
-        desk: hyprhand.input.Desk { directory: "/run", signature: "test", nested: false, restores: false },
+        desk: hyprhand.input.Desk { directory: "/run", signature: "test", motion: .Natural, nested: false, restores: false },
         caller: .None,
     }
 }

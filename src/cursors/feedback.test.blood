@@ -86,3 +86,39 @@ test "two long labels at the export button stack when every nearby position over
     assert !second.crosses(first)
     assert second.x + second.w <= 1432.0 && second.y >= 8.0
 }
+
+test "physical drag shows the last input sample and leaves a trail only at delivered positions" {
+    let h = host(0)
+    h.join(3)
+    let command = message(r#"{"op":"drag","agent":"Mira","to":[30,70],"travel_ms":0}"#)?
+    let _ = h.hear(3, std.json.encode(command), 0)
+    let _ = h.hear(3, std.json.encode(Message { to: .Some([75.0, 40.0]), ..command }), 40 * MS)
+    let _ = h.turn(60 * MS)
+    let cursor = h.stage.cursors[0]
+    assert (cursor.x, cursor.y) == (75.0, 40.0) && cursor.travel is .None
+    let dots = trail(cursor, 60 * MS)
+    assert dots.len() == 2 && dots[0].0 == 30.0 && dots[0].1 == 70.0
+    assert h.stage.next_change(60 * MS) == .Some(160 * MS)
+    let _ = h.turn(180 * MS)
+    assert trail(h.stage.cursors[0], 180 * MS).len() == 0
+}
+
+test "a motion sample waits only for its own output to frame that position" {
+    let h = host(0)
+    h.join(3)
+    let out = Output {
+        global: 1, output: 2, position: 3, surface: 4, layer: 5, viewport: 6, fraction: 7, frame: 0, submitted_at: 0, swap: swap(),
+        x: 0, y: 0, width: 800, height: 600, scale: 160, guides: empty_frame(),
+    }
+    let next = Output { surface: 9, x: 800, frame: 11, ..out.clone() }
+    let request = r#"{"op":"sample","agent":"Mira","to":[25,15],"travel_ms":0}"#
+    let reply = h.receive(3, request, 10, [out.clone(), next.clone()])
+    assert reply.redraw && reply.letters.len() == 0
+    assert h.framed_samples([out.clone()]).len() == 0
+    out.submitted_at = 11
+    out.frame = 6
+    assert h.framed_samples([out.clone()]).len() == 0
+    out.frame = 0
+    assert told(h.framed_samples([out.clone(), next]), 3) == [true]
+    assert h.framed_samples([out]).len() == 0
+}

@@ -28,6 +28,8 @@ pub struct Mark {
     box: Option<hyprhand.Box>
     began: i64
     until: i64
+    checked_at: i64
+    reason: Option<str>
 }
 
 fn Stage.annotate(mut s: Stage, m: Message, now: i64) {
@@ -38,7 +40,7 @@ fn Stage.annotate(mut s: Stage, m: Message, now: i64) {
     let lifetime = ((m.seconds ?? 6.0).clamp(0.5, 60.0) * SECOND.to_f64()).to_i64()
     s.guides.push(Mark {
         agent: name, color: parse_color(m.color ?? ""), text: m.label.clone() ?? "", guide: g.clone(), box: .Some(g.box),
-        began: now, until: now + lifetime,
+        began: now, until: now + lifetime, checked_at: now, reason: if g.anchor is .Some(_) { .Some("checkingTarget") } else { .None },
     })
 }
 
@@ -57,15 +59,30 @@ fn Guide.follow(g: Guide, windows: Vec<hyprhand.hypr.Window>) -> Option<hyprhand
 }
 
 fn refresh(mut marks: Vec<Mark>) needs { hyprhand.hypr.Compositor, hyprhand.a11y.Desktop } {
-    let .Ok(windows) = try hyprhand.hypr.list_windows(true) else {
-        for i in 0..marks.len() { marks[i].box = .None }
+    let .Ok((windows, hidden)) = try hyprhand.hypr.tracked_windows() else {
+        for i in 0..marks.len() { marks[i].box = .None; marks[i].reason = .Some("windowsUnavailable") }
         return
     }
     for i in 0..marks.len() {
         let g = marks[i].guide
         let .Some(a) = g.anchor else { continue }
+        if hidden.contains((a.address.clone(), a.pid)) {
+            marks[i].reason = .Some("windowHidden")
+            marks[i].box = .None
+            continue
+        }
         if !windows.any({ w => w.address == a.address && w.pid == a.pid }) { marks[i].until = 0; continue }
-        marks[i].box = (try g.follow(windows)).ok() ?? .None
+        marks[i].reason = .None
+        marks[i].box = match try g.follow(windows) {
+            .Ok(.None) => { marks[i].reason = .Some("otherWorkspace"); .None },
+            .Err(_) => { marks[i].reason = .Some("elementUnavailable"); .None },
+            .Ok(.Some(box)) => {
+                if windows.any({ w => w.visible && w.address != a.address && rectangle(box).crosses(rectangle(w.bounds)) }) {
+                    marks[i].reason = .Some("windowOverlap")
+                }
+                .Some(box)
+            },
+        }
     }
 }
 
@@ -86,6 +103,8 @@ fn Stage.apply_positions(mut s: Stage, marks: Vec<Mark>) -> bool {
     for m in marks {
         for i in 0..s.guides.len() {
             if s.guides[i].began != m.began || s.guides[i].agent != m.agent || s.guides[i].guide.id != m.guide.id { continue }
+            s.guides[i].reason = m.reason.clone()
+            s.guides[i].checked_at = m.checked_at
             if m.until == 0 { s.guides[i].until = 0; changed = true }
             if s.guides[i].box != m.box { changed = true; s.guides[i].box = m.box }
         }
@@ -99,6 +118,7 @@ fn Host.track(mut h: Host, now: i64, requests: std.sync.Channel<Vec<Mark>>, repl
     if now >= h.next_track && h.stage.guides.len() > 0 {
         h.next_track = now + TRACK_INTERVAL
         let anchors = [g.clone() for g in h.stage.guides if g.guide.anchor is .Some(_) && g.until > now]
+        for i in 0..anchors.len() { anchors[i].checked_at = now }
         if anchors.len() > 0 { let _ = requests.try_send(move anchors) }
     }
     changed

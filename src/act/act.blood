@@ -28,7 +28,7 @@ fn mark(op: str, hit: hyprhand.input.Hit, label: Option<str>) needs { hyprhand.c
 
 fn needs_pointer(e: hyprhand.a11y.ActionError) -> bool { e is .Unsupported(_) }
 
-fn pointer_click(lease: hyprhand.input.Lease, target: hyprhand.target.Aim, button: hyprhand.input.Button, count: u64, label: Option<str>) -> hyprhand.input.Hit needs { Body } fails { hyprhand.Problem } {
+fn pointer_click(mut lease: hyprhand.input.Lease, target: hyprhand.target.Aim, button: hyprhand.input.Button, count: u64, label: Option<str>) -> hyprhand.input.Hit needs { Body } fails { hyprhand.Problem } {
     let hit = lease.click(target, button, count)?
     mark(if count == 2 { "double" } else { "click" }, hit, label)
     hit
@@ -70,17 +70,23 @@ pub fn Me.click(me: Me, target: hyprhand.target.Aim, how: Press) -> std.json.Val
             }
         }
     }
-    let hit = me.desk.with_real_input(hyprhand.input.Grip { window: target.window.clone(), stay: how.stay, keyboard: false }) { lease =>
-        try pointer_click(lease, target, how.button, if how.double { 2 } else { 1 }, label)
+    let hit = me.desk.with_real_input(hyprhand.input.Grip { window: target.window.clone(), stay: how.stay, keyboard: false }) { mut lease =>
+        try pointer_click(mut lease, target, how.button, if how.double { 2 } else { 1 }, label)
     }?
     hyprhand.json.object([("delivered", hyprhand.json.words("pointer")), ("at", hyprhand.json.place(hit.x, hit.y))])
 }
 
 pub fn Me.move_to(me: Me, target: hyprhand.target.Aim, physical: bool, label: Option<str>) -> std.json.Value needs { Body } fails { hyprhand.Problem } {
     let hit = if physical {
-        me.desk.with_real_input(hyprhand.input.Grip { window: .None, stay: true, keyboard: false }) { lease => try lease.move_to(target) }?
+        me.desk.with_real_input(hyprhand.input.Grip { window: .None, stay: true, keyboard: false }) { mut lease => try lease.move_to(target) }?
     } else { hyprhand.input.locate(target, false)? }
-    mark(if physical { "move" } else { "fly" }, hit, label)
+    if physical { mark("move", hit, label) }
+    else if hit.visible {
+        let flight = gesture("fly", hit.x, hit.y, hit.bounds, label)
+        flight.straight = .Some(me.desk.motion == .Straight)
+        flight.travel_ms = match me.desk.motion { .Instant => .Some(0.0), .Quick => .Some(140.0), _ => .None }
+        hyprhand.cursors.Cursors.show(flight)
+    }
     hyprhand.json.object([("at", hyprhand.json.place(hit.x, hit.y))])
 }
 
@@ -89,37 +95,33 @@ pub fn Me.drag(me: Me, from: hyprhand.target.Aim, to: hyprhand.target.Aim, butto
     fails { hyprhand.Problem }
 {
     me.remember(from.window)?
-    let (a, b) = me.desk.with_real_input(hyprhand.input.Grip { window: from.window.clone(), stay: stay, keyboard: false }) { lease =>
-        let started = false
-        let result = try lease.drag(from, to, button, millis) { start, end =>
-            started = true
-            mark("move", start, .Some("Drag"))
-            hyprhand.cursors.Cursors.begin(hyprhand.cursors.Message { travel_ms: .Some(millis.to_f64()), straight: .Some(true), ..gesture("drag", end.x, end.y, end.bounds, .Some("Drag")) })
-        }
-        if started && result is .Err(_) {
-            let (x, y) = (try hyprhand.hypr.pointer()).ok() ?? (from.x, from.y)
-            hyprhand.cursors.Cursors.show(gesture("move", x, y, .None, .Some("Drag interrupted")))
-        }
+    let (a, b) = me.desk.with_real_input(hyprhand.input.Grip { window: from.window.clone(), stay: stay, keyboard: false }) { mut lease =>
+        let result = try lease.drag(from, to, button, millis)
         if result is .Ok((_, drop)) { mark("drop", drop, .Some("Dropped")) }
         result
-    }?
+    } catch { e => {
+        if e.cause == .DragInterrupted && (try hyprhand.hypr.pointer()) is .Ok((x, y)) {
+            hyprhand.cursors.Cursors.show(gesture("move", x, y, .None, .Some("Drag interrupted")))
+        }
+        fail e
+    } }
     hyprhand.json.object([("from", hyprhand.json.place(a.x, a.y)), ("to", hyprhand.json.place(b.x, b.y))])
 }
 
 fn enter() -> Vec<hyprhand.input.Combo> fails { hyprhand.Problem } { hyprhand.input.parse_combos(["Return"])? }
 
-fn give_focus(lease: hyprhand.input.Lease, target: Option<hyprhand.target.Aim>) needs { Body } fails { hyprhand.Problem } {
+fn give_focus(mut lease: hyprhand.input.Lease, target: Option<hyprhand.target.Aim>) needs { Body } fails { hyprhand.Problem } {
     let .Some(t) = target else { return }
     let .Some(element) = t.element else { return }
     match try hyprhand.a11y.focus(element.handle()) {
         .Ok(_) => {},
-        .Err(e) => if needs_pointer(e) { let _ = pointer_click(lease, t, .Left, 1, .None)? } else { fail hyprhand.problem(e.message()) },
+        .Err(e) => if needs_pointer(e) { let _ = pointer_click(mut lease, t, .Left, 1, .None)? } else { fail hyprhand.problem(e.message()) },
     }
     std.sys.Clock.sleep(std.time.Duration { ns: 40_000_000 })
 }
 
-fn submit(lease: hyprhand.input.Lease, target: Option<hyprhand.target.Aim>, combos: Vec<hyprhand.input.Combo>, address: str) needs { Body } fails { hyprhand.Problem } {
-    give_focus(lease, target) catch { e => fail hyprhand.problem("The text was entered, but Return was not sent: ${e.why}") }
+fn submit(mut lease: hyprhand.input.Lease, target: Option<hyprhand.target.Aim>, combos: Vec<hyprhand.input.Combo>, address: str) needs { Body } fails { hyprhand.Problem } {
+    give_focus(mut lease, target) catch { e => fail hyprhand.Problem { why: "The text was entered, but Return was not sent: ${e.why}", cause: e.cause } }
     lease.press_keys(combos, address)?
 }
 
@@ -129,8 +131,8 @@ fn typing(hit: hyprhand.input.Hit, text: str) needs { hyprhand.cursors.Cursors }
 
 fn finished(hit: hyprhand.input.Hit) needs { hyprhand.cursors.Cursors } { mark("typed", hyprhand.input.Hit { bounds: .None, ..hit }, .None) }
 
-fn type_with_keys(lease: hyprhand.input.Lease, target: hyprhand.target.Aim, text: str, submit: bool, address: str) needs { Body } fails { hyprhand.Problem } {
-    give_focus(lease, .Some(target.clone()))?
+fn type_with_keys(mut lease: hyprhand.input.Lease, target: hyprhand.target.Aim, text: str, submit: bool, address: str) needs { Body } fails { hyprhand.Problem } {
+    give_focus(mut lease, .Some(target.clone()))?
     let at = hyprhand.input.keyboard_hit(target)?
     typing(at, text)
     defer { finished(at) }
@@ -154,7 +156,7 @@ pub fn Me.type_text(me: Me, target: Option<hyprhand.target.Aim>, text: str, how:
                     .Ok(now) => {
                         if how.submit {
                             let combos = enter()?
-                            me.desk.with_real_input(grip) { lease => try submit(lease, target, combos, address) }?
+                            me.desk.with_real_input(grip) { mut lease => try submit(mut lease, target, combos, address) }?
                         }
                         let report = std.json.object()
                         report.push("delivered", hyprhand.json.words(if how.submit { "accessibility+keyboard" } else { "accessibility" }))
@@ -167,7 +169,7 @@ pub fn Me.type_text(me: Me, target: Option<hyprhand.target.Aim>, text: str, how:
         }
     }
     let into = target ?? hyprhand.target.at_window(window)
-    me.desk.with_real_input(grip) { lease => try type_with_keys(lease, into, text, how.submit, address) }?
+    me.desk.with_real_input(grip) { mut lease => try type_with_keys(mut lease, into, text, how.submit, address) }?
     hyprhand.json.object([("delivered", hyprhand.json.words("keyboard")), ("window", hyprhand.json.words(window.id))])
 }
 
@@ -181,7 +183,7 @@ pub fn Me.press(me: Me, target: Option<hyprhand.target.Aim>, combos: Vec<str>, s
     let window = me.keyboard_window(target)?
     me.agent.remember_window(window.address)?
     let address = window.address.clone()
-    me.desk.with_real_input(hyprhand.input.Grip { window: .Some(window.clone()), stay: stay, keyboard: true }) { lease =>
+    me.desk.with_real_input(hyprhand.input.Grip { window: .Some(window.clone()), stay: stay, keyboard: true }) { mut lease =>
         if held { try lease.press_physical_keys(chords, address, hold_millis ?? 80) } else { try lease.press_keys(parsed, address) }
     }?
     if window.visible {
@@ -199,7 +201,7 @@ pub fn Me.scroll(me: Me, target: Option<hyprhand.target.Aim>, direction: str, am
     let window = if aimed is .Some(w) { w.clone() } else { me.keyboard_window(.None)? }
     me.agent.remember_window(window.address)?
     let wanted = target ?? hyprhand.target.at_window(window)
-    let hit = me.desk.with_real_input(hyprhand.input.Grip { window: .Some(window.clone()), stay: false, keyboard: false }) { lease =>
+    let hit = me.desk.with_real_input(hyprhand.input.Grip { window: .Some(window.clone()), stay: false, keyboard: false }) { mut lease =>
         let result = try lease.scroll(wanted, notch, amount)
         if result is .Ok(at) { mark("scroll $direction", at, .Some("Scroll $direction")) }
         result

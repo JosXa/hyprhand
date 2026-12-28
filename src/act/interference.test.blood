@@ -27,7 +27,7 @@ layer hyprhand.cursors.Cursors.Witness: hyprhand.cursors.Cursors needs { std.sys
     fn show(message: hyprhand.cursors.Message) {
         if message.to is .Some(point) { log("${message.op} ${point[0].to_i64()},${point[1].to_i64()}") }
     }
-    fn begin(message: hyprhand.cursors.Message) { log("begin") }
+    fn sample(message: hyprhand.cursors.Message) { log("sample") }
 }
 
 test "after pointer motion a closed, replaced or displaced target, clamping or a focus grab prevents the press" {

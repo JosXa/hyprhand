@@ -179,6 +179,12 @@ fn read_monitors(answer: std.json.Value) -> Vec<Monitor> {
 
 pub fn list_monitors() -> Vec<Monitor> needs { Compositor } fails { hyprhand.Problem } { read_monitors(query("monitors")?) }
 
+pub fn tracked_windows() -> (Vec<Window>, Vec<(str, u64)>) needs { Compositor } fails { hyprhand.Problem } {
+    let clients = query("clients")?
+    let hidden = [(text_of(c, "address"), number_of(c, "pid").to_u64()) for c in items_of(clients) if flag_of(c, "mapped") && flag_of(c, "hidden")]
+    (read_windows(query("monitors")?, clients, "", true), hidden)
+}
+
 pub fn list_windows(all: bool) -> Vec<Window> needs { Compositor } fails { hyprhand.Problem } {
     read_windows(query("monitors")?, query("clients")?, focused_address()? ?? "", all)
 }

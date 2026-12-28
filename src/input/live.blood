@@ -84,12 +84,13 @@ fn type_watched(events: std.os.Fd, text: str, window: str, environment: Vec<str>
 }
 
 pub layer Hands.Live(environment: Vec<str>, event_socket: str, display: str, nested: bool): Hands
-    needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
+    needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.cursors.Cursors }
 {
-    fn slide(lease: Lease, button: Button, path: Path) fails { hyprhand.Problem } {
-        virtual_drag(display, button, path) catch {
-            hyprhand.Problem { why, .. } => fail hyprhand.problem(why),
-            e => fail hyprhand.problem("Cannot drag: ${e.message()}"),
+    fn prepare_motion() { hyprhand.cursors.Cursors.show(hyprhand.cursors.order("ping")) }
+    fn travel(lease: Lease, button: Option<Button>, path: Path) fails { hyprhand.Problem } {
+        travel_live(display, nested, button, path) catch {
+            hyprhand.Problem { why, cause } => fail hyprhand.Problem { why: why.clone(), cause: cause },
+            e => fail hyprhand.problem("Cannot move the pointer: ${e.message()}"),
         }
     }
     fn move_to(lease: Lease, x: i64, y: i64) fails { hyprhand.Problem } {
@@ -109,31 +110,38 @@ fn type_live(text: str, window: str, environment: Vec<str>, event_socket: str)
     type_watched(events, text, window, environment)?
 }
 
-fn virtual_drag(display: str, button: Button, path: Path)
-    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
+fn mark_sample(x: i64, y: i64, held: bool) needs { hyprhand.cursors.Cursors } {
+    hyprhand.cursors.Cursors.sample(hyprhand.cursors.Message {
+        to: .Some([x.to_f64(), y.to_f64()]), travel_ms: .Some(0.0),
+        label: if held { .Some("Drag") } else { .None },
+        ..hyprhand.cursors.order(if held { "drag" } else { "sample" })
+    })
+}
+
+fn travel_live(display: str, nested: bool, button: Option<Button>, path: Path)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.cursors.Cursors }
     fails { hyprhand.wayland.Error, hyprhand.Problem }
 {
     let c = hyprhand.wayland.connect(display)?
     defer { hyprhand.wayland.Connection.close(move c) }
     let pointer = c.virtual_pointer()?
-    let code = 0x110u32 + button.code().to_u32()
-    c.button(pointer, code, true)?
-    let result = try slide_pointer(mut c, pointer, path)
-    c.button(pointer, code, false)?
+    let held = button is .Some(_)
+    verify_position(path.from_x, path.from_y)?
+    if nested && button is .Some(b) { c.button(pointer, 0x110u32 + b.code().to_u32(), true)? }
+    if path.millis > 0 { mark_sample(path.from_x, path.from_y, held) }
+    let result = try path.follow() { x, y => try move_sample(mut c, pointer, x, y, held, path.millis > 0) }
+    if nested && button is .Some(b) { c.button(pointer, 0x110u32 + b.code().to_u32(), false)? }
+    if result is .Err(_) {
+        if (try hyprhand.hypr.pointer()) is .Ok((x, y)) { mark_sample(x, y, false) }
+    }
     result?
 }
 
-fn slide_pointer(mut c: hyprhand.wayland.Connection, pointer: u32, path: Path)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor }
+fn move_sample(mut c: hyprhand.wayland.Connection, pointer: u32, x: i64, y: i64, held: bool, animated: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, hyprhand.hypr.Compositor, hyprhand.cursors.Cursors }
     fails { hyprhand.Problem }
 {
-    let began = std.sys.Clock.now().to_i64()
-    loop {
-        pause(8)
-        let gone = std.sys.Clock.now().to_i64() - began
-        let (x, y) = path.at(gone)
-        hyprhand.hypr.move_pointer(x, y)?
-        c.motion_frame(pointer) catch { e => fail hyprhand.problem("Cannot send drag motion: ${e.message()}") }
-        if gone >= path.length() { return }
-    }
+    hyprhand.hypr.move_pointer(x, y)?
+    c.motion_frame(pointer) catch { e => fail hyprhand.problem("Cannot send pointer motion: ${e.message()}") }
+    if animated { mark_sample(x, y, held) }
 }

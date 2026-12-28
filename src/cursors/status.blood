@@ -1,0 +1,123 @@
+namespace hyprhand.cursors
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct GuideStatus {
+    id: str
+    style: str
+    label: str
+    step: Option<u64>
+    tracking: str
+    bounds: Option<hyprhand.Box>
+    label_bounds: Option<hyprhand.Box>
+    remaining_ms: i64
+    visibility: str
+    reason: Option<str>
+    frame: str
+}
+
+@derive(Eq)
+struct Placement {
+    agent: str
+    id: str
+    began: i64
+    target: hyprhand.Box
+    label: Option<hyprhand.Box>
+}
+
+struct GuideFrame { placements: Vec<Placement>, feedback: u32, state: str }
+
+fn empty_frame() -> GuideFrame { GuideFrame { placements: [], feedback: 0, state: "none" } }
+
+fn GuideFrame.receive(mut f: GuideFrame, event: hyprhand.wayland.Event) {
+    if f.feedback == 0 || f.feedback != event.object || event.opcode == 0 { return }
+    f.state = if event.opcode == 1 { "presented" } else { "discarded" }
+    f.feedback = 0
+}
+
+fn GuideFrame.submit(mut f: GuideFrame, move placements: Vec<Placement>, mut c: hyprhand.wayland.Connection, presentation: u32, surface: u32)
+    needs { std.sys.Net } fails { hyprhand.wayland.Error }
+{
+    if f.placements == placements && f.state != "discarded" { return }
+    f = empty_frame()
+    if placements.len() == 0 { return }
+    f.placements = move placements
+    if presentation == 0 { f.state = "unsupported"; return }
+    f.feedback = c.new_id()
+    f.state = "pending"
+    c.send(hyprhand.wayland.request(presentation, 1).uint(surface).uint(f.feedback))?
+}
+
+fn placements(s: Stage, tags: Vec<Tag>, view: View, now: i64) -> Vec<Placement> {
+    let places: Vec<Placement> = []
+    for i in 0..s.guides.len() {
+        let g = s.guides[i]
+        let .Some(box) = g.box else { continue }
+        let (x, y) = box.center()
+        if !view.owns(x.to_f64(), y.to_f64()) || g.alpha(now) < 0.01 { continue }
+        let label: Option<hyprhand.Box> = .None
+        for tag in tags {
+            if tag.guide != .Some(i) { continue }
+            let r = tag.box
+            label = .Some(hyprhand.Box { x: r.x.round().to_i64(), y: r.y.round().to_i64(), w: r.w.to_i64(), h: r.h.to_i64() })
+            break
+        }
+        if label is .None && g.guide.style != "outline" { continue }
+        places.push(Placement { agent: g.agent.clone(), id: g.guide.id.clone(), began: g.began, target: box, label: label })
+    }
+    places
+}
+
+fn Guide.tracking(g: Guide) -> str {
+    let .Some(a) = g.anchor else { return "screen" }
+    if a.element is .Some(_) { "element" } else { "window" }
+}
+
+fn Mark.status(m: Mark, outputs: Vec<Output>, hidden: bool, now: i64) -> GuideStatus {
+    let status = GuideStatus {
+        id: m.guide.id.clone(), style: m.guide.style.clone(), label: m.text.clone(), step: m.guide.step,
+        tracking: m.guide.tracking(), bounds: m.box, label_bounds: .None, remaining_ms: (m.until - now + 999_999) / 1_000_000,
+        visibility: "unknown", reason: .None, frame: "none",
+    }
+    if hidden { status.visibility = "hidden"; status.reason = .Some("overlayHidden"); return status }
+    let .Some(box) = m.box else {
+        status.visibility = "hidden"
+        status.reason = .Some(m.reason.clone() ?? "targetUnavailable")
+        return status
+    }
+    let (x, y) = box.center()
+    for out in outputs {
+        if !out.view().owns(x.to_f64(), y.to_f64()) { continue }
+        for place in out.guides.placements {
+            if place.began != m.began || place.agent != m.agent || place.id != m.guide.id || place.target != box { continue }
+            status.label_bounds = place.label
+            status.frame = out.guides.state.clone()
+            if m.guide.anchor is .Some(_) && now - m.checked_at > 4 * TRACK_INTERVAL {
+                status.reason = .Some("trackingStale")
+            } else if m.reason is .Some(_) {
+                status.reason = m.reason.clone()
+            } else if status.frame == "presented" {
+                status.visibility = "presented"
+            } else {
+                status.reason = .Some("unconfirmedFrame")
+            }
+            return status
+        }
+        status.reason = .Some("awaitingDraw")
+        return status
+    }
+    if outputs.len() == 0 || outputs.any({ o => o.width == 0 || o.height == 0 }) {
+        status.reason = .Some("outputUnavailable")
+    } else if m.guide.style == "outline" && outputs.any({ o => rectangle(box).grow(5.0).crosses(o.view().bounds()) }) {
+        status.reason = .Some("partialOutline")
+    } else {
+        status.visibility = "hidden"
+        status.reason = .Some("offscreen")
+    }
+    status
+}
+
+fn Host.list_guides(h: Host, agent: str, now: i64, outputs: Vec<Output>) -> Vec<GuideStatus> {
+    let hidden = !h.visible || h.is_hiding()
+    [g.status(outputs, hidden, now) for g in h.stage.guides if g.agent == agent && now < g.until]
+}

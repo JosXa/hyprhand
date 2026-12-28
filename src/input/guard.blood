@@ -3,17 +3,18 @@ namespace hyprhand.input
 const HOVER_FOCUS: i64 = 1
 const POINTER_ONLY: i64 = 2
 
-pub struct Desk { directory: str, signature: str, nested: bool, restores: bool }
+pub struct Desk { directory: str, signature: str, nested: bool, restores: bool, motion: Motion }
 
-pub linear struct Lease { priv lock: std.sys.Fs.Lock, priv nested: bool }
+pub linear struct Lease { priv lock: std.sys.Fs.Lock, priv nested: bool, priv motion: Motion, priv last_pointer: Option<(i64, i64)> }
 
 fn let_go(move lease: Lease) needs { std.sys.Fs } {
-    let Lease { lock, nested: _ } = move lease
+    let Lease { lock, nested: _, motion: _, last_pointer: _ } = move lease
     std.sys.Fs.Lock.release(move lock)
 }
 
 pub service Hands {
-    fn slide(lease: Lease, button: Button, path: Path) fails { hyprhand.Problem };
+    fn prepare_motion();
+    fn travel(lease: Lease, button: Option<Button>, path: Path) fails { hyprhand.Problem };
     fn move_to(lease: Lease, x: i64, y: i64) fails { hyprhand.Problem };
     fn send(lease: Lease, stroke: Stroke) fails { hyprhand.Problem };
     fn type_text(lease: Lease, text: str, window: str) fails { hyprhand.Problem };
@@ -118,14 +119,14 @@ fn Desk.pause_hover(d: Desk) needs { std.sys.Fs, hyprhand.hypr.Compositor } fail
     hyprhand.hypr.set_follow_mouse(POINTER_ONLY)?
 }
 
-pub fn Desk.with_real_input<R>(d: Desk, grip: Grip, action: |Lease| -> Result<R, hyprhand.Problem> from { action }) -> R
+pub fn Desk.with_real_input<R>(d: Desk, grip: Grip, action: |mut Lease| -> Result<R, hyprhand.Problem> from { action }) -> R
     needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands }
     fails { hyprhand.Problem }
 {
     let lock = std.sys.Fs.lock_path_within("${d.directory}/input", std.time.seconds(20)) catch {
         e => fail if e.kind == .TimedOut { hyprhand.problem("Another agent holds the input lock; try again") } else { hyprhand.problem("cannot take the input lock: $e") }
     }
-    let lease = Lease { lock: move lock, nested: d.nested }
+    let lease = Lease { lock: move lock, nested: d.nested, motion: d.motion, last_pointer: .None }
     defer { let_go(move lease) }
     if (try d.settle_debt(lease, .None)) is .Err(e) {
         let left = d.debt()?
@@ -137,8 +138,11 @@ pub fn Desk.with_real_input<R>(d: Desk, grip: Grip, action: |Lease| -> Result<R,
     }
     let before: Option<Before> = if d.restores && !grip.stay { (try remember()).ok() } else { .None }
     let outcome: Result<R, hyprhand.Problem> = match try grip.take() {
-        .Ok(_) => action(lease),
+        .Ok(_) => action(mut lease),
         .Err(e) => .Err(e.clone()),
+    }
+    if outcome is .Err(e) && (e.cause == .PointerMoved || e.cause == .DragInterrupted) {
+        if before is .Some(saved) { before = .Some(Before { interrupted: true, ..saved.clone() }) }
     }
     let settled = try d.settle_debt(lease, before)
     match outcome {

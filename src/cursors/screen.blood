@@ -18,8 +18,16 @@ struct Output {
     height: u32
     scale: u32
     frame: u32
+    submitted_at: i64
     swap: Swap
+    guides: GuideFrame
 }
+
+fn Output.view(o: Output) -> View {
+    View { x: o.x.to_f64(), y: o.y.to_f64(), width: o.width.to_f64(), height: o.height.to_f64(), scale: o.scale.to_f64() / 120.0 }
+}
+
+fn View.bounds(v: View) -> Rect { rect(v.x, v.y, v.width, v.height) }
 
 linear struct Sheet {
     surface: u32
@@ -31,7 +39,7 @@ linear struct Sheet {
     shown: Vec<Area>
 }
 
-struct Services { compositor: u32, shm: u32, viewporter: u32, fractions: u32, positions: u32, layers: u32 }
+struct Services { compositor: u32, shm: u32, viewporter: u32, fractions: u32, positions: u32, layers: u32, presentation: u32 }
 
 pub linear struct Overlay {
     connection: hyprhand.wayland.Connection
@@ -52,6 +60,7 @@ fn find_services(mut c: hyprhand.wayland.Connection, registry: u32, globals: Vec
         fractions: c.bind(registry, globals, "wp_fractional_scale_manager_v1", 1)?,
         positions: c.bind(registry, globals, "zxdg_output_manager_v1", 3)?,
         layers: c.bind(registry, globals, "zwlr_layer_shell_v1", 4)?,
+        presentation: if globals.any({ g => g.interface == "wp_presentation" }) { c.bind(registry, globals, "wp_presentation", 1)? } else { 0 },
     }
 }
 
@@ -91,7 +100,7 @@ fn add_output(mut c: hyprhand.wayland.Connection, registry: u32, s: Services, gl
     c.send(hyprhand.wayland.request(surface, 6))?
     Output {
         global: global, output: output, position: position, surface: surface, layer: layer, viewport: viewport, fraction: fraction,
-        x: 0, y: 0, width: 0, height: 0, scale: 120, frame: 0, swap: swap(),
+        x: 0, y: 0, width: 0, height: 0, scale: 120, frame: 0, submitted_at: 0, swap: swap(), guides: empty_frame(),
     }
 }
 
@@ -102,7 +111,7 @@ pub fn open_overlay(path: str, move painter: Painter, timeout_ns: i64) -> Overla
     let connection = hyprhand.wayland.connect(path)?
     let o = Overlay {
         connection: move connection, registry: 0, outputs: [], sheets: Vec.new_linear<Sheet>(), painter: move painter,
-        services: Services { compositor: 0, shm: 0, viewporter: 0, fractions: 0, positions: 0, layers: 0 },
+        services: Services { compositor: 0, shm: 0, viewporter: 0, fractions: 0, positions: 0, layers: 0, presentation: 0 },
     }
     match try o.set_up(timeout_ns) {
         .Ok(_) => move o,
@@ -156,6 +165,8 @@ fn Overlay.handle(mut o: Overlay, event: hyprhand.wayland.Event)
         }
     }
     for i in 0..o.outputs.len() {
+        if event.object == o.outputs[i].guides.feedback && event.opcode == 2 { o.outputs[i].swap.request() }
+        o.outputs[i].guides.receive(event)
         if event.object == o.outputs[i].position && event.opcode == 0 {
             o.outputs[i].x = event.int(mut args)?
             o.outputs[i].y = event.int(mut args)?
@@ -259,13 +270,15 @@ pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
         let output = o.outputs[i].clone()
         if !output.swap.stale || output.width == 0 || output.height == 0 { continue }
         let at = o.sheet_for(output)?
-        let view = View { x: output.x.to_f64(), y: output.y.to_f64(), width: output.width.to_f64(), height: output.height.to_f64(), scale: output.scale.to_f64() / 120.0 }
+        let view = output.view()
+        let tags = if visible { o.painter.labels(stage, view, now) } else { [] }
         let whole = Area { x0: 0, y0: 0, x1: o.sheets[at].width.to_i64(), y1: o.sheets[at].height.to_i64() }
-        let current = if visible { merge([a.overlap(whole) for a in o.painter.areas(stage, view, now)]) } else { [] }
+        let current = if visible { merge([a.overlap(whole) for a in areas(stage, view, tags, now)]) } else { [] }
         let .Some(k) = o.outputs[i].swap.begin(visible, current.len() > 0) else { continue }
+        let painted = visible
         for area in united(o.sheets[at].drawn[k], current) {
             if visible {
-                let tile = o.painter.paint(stage, view, area, now) catch { _ => continue }
+                let tile = o.painter.paint(stage, view, area, now, tags) catch { _ => { painted = false; continue } }
                 blit(o.sheets[at], k, area, tile.pixels)
             } else {
                 blit(o.sheets[at], k, area, Vec.filled<u8>(((area.x1 - area.x0) * (area.y1 - area.y0) * 4).to_u64(), 0))
@@ -277,12 +290,15 @@ pub fn Overlay.draw(mut o: Overlay, stage: Stage, visible: bool, now: i64)
             o.connection.send(hyprhand.wayland.request(output.surface, 9).int(area.x0.to_i32()).int(area.y0.to_i32())
                 .int((area.x1 - area.x0).to_i32()).int((area.y1 - area.y0).to_i32()))?
         }
+        let places = if painted { placements(stage, tags, view, now) } else { [] }
+        o.outputs[i].guides.submit(move places, mut o.connection, o.services.presentation, output.surface)?
         let frame = o.connection.new_id()
         o.connection.send(hyprhand.wayland.request(output.surface, 3).uint(frame))?
         o.connection.send(hyprhand.wayland.request(output.surface, 6))?
         o.sheets[at].drawn[k] = current.clone()
         o.sheets[at].shown = current
         o.outputs[i].frame = frame
+        o.outputs[i].submitted_at = now
     }
 }
 

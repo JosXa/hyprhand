@@ -114,7 +114,16 @@ fn trace_pointer(mut path: svg.PathBuf, angle: f64, scale: f64) {
 fn trail(c: Cursor, now: i64) -> Vec<(f64, f64, f64)> {
     let dots: Vec<(f64, f64, f64)> = []
     if c.reduced { return dots }
-    let .Some(t) = (if c.travel is .Some(_) { c.travel } else { c.wake }) else { return dots }
+    let .Some(t) = c.travel else {
+        let next = now - TRAIL
+        for (at, x, y) in c.samples {
+            if at < next || at >= now { continue }
+            let weight = 1.0 - (now - at).to_f64() / 160_000_000.0
+            dots.push((x, y, weight))
+            next = at + 20_000_000
+        }
+        return dots
+    }
     for j in 0i64..6 {
         let at = now - (6 - j) * 20_000_000
         if at <= t.began || at >= t.began + t.duration { continue }
@@ -171,9 +180,9 @@ fn Painter.pointer(mut p: Painter, mut b: hyprhand.drawing.Brush, c: Cursor, v: 
 
 fn View.tile(v: View, r: Rect) -> Area { v.area(r.x, r.y, r.x + r.w, r.y + r.h) }
 
-pub fn Painter.areas(p: Painter, stage: Stage, v: View, now: i64) -> Vec<Area> {
+fn areas(stage: Stage, v: View, tags: Vec<Tag>, now: i64) -> Vec<Area> {
     let areas: Vec<Area> = []
-    for tag in p.labels(stage, v, now) {
+    for tag in tags {
         let area = v.tile(tag.box.grow(8.0))
         if tag.arrow is .Some(r) { area = area.around(v.tile(r.grow(5.0))) }
         areas.push(area)
@@ -191,7 +200,7 @@ pub fn Painter.areas(p: Painter, stage: Stage, v: View, now: i64) -> Vec<Area> {
     merge(areas)
 }
 
-pub fn Painter.paint(mut p: Painter, stage: Stage, v: View, area: Area, now: i64) -> svg.Canvas fails { svg.Error } {
+fn Painter.paint(mut p: Painter, stage: Stage, v: View, area: Area, now: i64, tags: Vec<Tag>) -> svg.Canvas fails { svg.Error } {
     let width = (area.x1 - area.x0).to_u64()
     let height = (area.y1 - area.y0).to_u64()
     let b = hyprhand.drawing.brush(width, height, svg.Transform {
@@ -221,6 +230,6 @@ pub fn Painter.paint(mut p: Painter, stage: Stage, v: View, area: Area, now: i64
         }
         p.pointer(mut b, c, v, now)
     }
-    for tag in p.labels(stage, v, now) { p.tag(mut b, tag) }
+    for tag in tags { p.tag(mut b, tag) }
     b.canvas
 }

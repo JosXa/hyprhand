@@ -1,7 +1,7 @@
 namespace hyprhand
 
 @derive(Copy, Eq, Show)
-pub enum Cause { Other, NeverRan, NoWindow }
+pub enum Cause { Other, NeverRan, NoWindow, PointerMoved, DragInterrupted }
 
 pub struct Problem { why: str, cause: Cause }
 

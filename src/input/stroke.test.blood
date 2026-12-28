@@ -28,10 +28,48 @@ test "names that mean nothing are refused before any input" {
 }
 
 test "a drag moves in a straight line and ends on its target" {
-    let path = Path { from_x: 10, from_y: 100, to_x: 110, to_y: 0, millis: 100 }
+    let path = path_between((10, 100), (110, 0), .Straight, .Some(100), 0, [hyprhand.Box { x: 0, y: 0, w: 800, h: 600 }])?
     assert path.at(0) == (10, 100)
     assert path.at(25_000_000) == (35, 75)
     assert path.at(100_000_000) == (110, 0)
     assert path.at(900_000_000) == (110, 0)
-    assert Path { millis: 0, ..path }.at(1_000_000) == (110, 0)
+    assert Path { millis: 0, ..path.clone() }.at(1_000_000) == (110, 0)
+}
+
+test "natural and quick pointer paths ease, bend, vary and still land exactly" {
+    let screen: Vec<hyprhand.Box> = [hyprhand.Box { x: 0, y: 0, w: 800, h: 600 }]
+    for style in [Motion.Natural, .Quick] {
+        let p = path_between((100, 300), (700, 300), style, .Some(400), 1, screen)?
+        let q = path_between((100, 300), (700, 300), style, .Some(400), 300, screen)?
+        assert p.at(0) == (100, 300)
+        assert p.at(100_000_000).0 < 230 && p.at(300_000_000).0 > 570
+        assert p.at(200_000_000).1 > 310 && q.at(200_000_000).1 < 290
+        assert p.at(400_000_000) == (700, 300) && q.at(600_000_000) == (700, 300)
+    }
+    let natural = path_between((0, 0), (600, 0), .Natural, .None, 42, screen)?
+    assert natural.at(natural.length() / 2).1 > 20
+    assert path_between((0, 0), (600, 0), .Quick, .None, 42, screen)?.millis < natural.millis
+    assert path_between((0, 0), (10, 10), .Natural, .None, 42, screen)?.millis < 35
+    assert path_between((0, 0), (600, 0), .Instant, .Some(700), 42, screen)?.at(0) == (600, 0)
+    assert (try parse_motion("zigzag")) is .Err(_)
+}
+
+test "every pointer sample stays on a scaled output even across a gap" {
+    let screens = desktop([
+        hyprhand.hypr.Monitor { id: 1, name: "left", x: -800, y: 300, width: 1600, height: 900, scale: 2.0 },
+        hyprhand.hypr.Monitor { id: 2, name: "main", x: 0, y: 0, width: 5120, height: 2160, scale: 1.3333334 },
+    ])
+    for start in [(-800i64, 300i64), (-1, 749), (3839, 1619), (0, 0)] {
+        for end in [(0i64, 0i64), (-800, 749), (3839, 0), (0, 1619)] {
+            for mode in [Motion.Natural, .Quick, .Straight, .Instant] {
+                let p = path_between(start, end, mode, .Some(300), 309, screens)?
+                for ms in 0i64..301 {
+                    let (x, y) = p.at(ms * 1_000_000)
+                    assert (x >= -800 && x < 0 && y >= 300 && y < 750) || (x >= 0 && x < 3840 && y >= 0 && y < 1620)
+                }
+                assert p.at(300_000_000) == end
+            }
+        }
+    }
+    assert (try path_between((1, 1), (-1, 1), .Natural, .None, 3, screens)) is .Err(_)
 }

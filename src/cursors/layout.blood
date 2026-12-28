@@ -18,7 +18,7 @@ fn Rect.crosses(r: Rect, other: Rect) -> bool {
 
 fn View.owns(v: View, x: f64, y: f64) -> bool { v.x <= x && x < v.x + v.width && v.y <= y && y < v.y + v.height }
 
-struct Tag { box: Rect, name: str, text: str, color: u32, alpha: f64, badge: str, key: bool, arrow: Option<Rect> }
+struct Tag { guide: Option<u64>, box: Rect, name: str, text: str, color: u32, alpha: f64, badge: str, key: bool, arrow: Option<Rect> }
 
 fn View.position(v: View, target: Rect, width: f64, height: f64, blocked: Vec<Rect>, arrow: bool) -> Rect {
     let gap = if arrow { 52.0 } else { 14.0 }
@@ -89,13 +89,14 @@ fn Painter.labels(p: Painter, s: Stage, v: View, now: i64) -> Vec<Tag> {
         for h in c.highlights { if h.w < v.width * 0.7 { blocked.push(rect(h.x, h.y, h.w, h.h)) } }
     }
     for g in s.guides { if g.box is .Some(b) { blocked.push(rectangle(b)) } }
-    for g in s.guides {
+    for i in 0..s.guides.len() {
+        let g = s.guides[i]
         let .Some(b) = g.box else { continue }
         let (x, y) = b.center()
         if !v.owns(x.to_f64(), y.to_f64()) { continue }
         if g.guide.style == "outline" && g.text == "" && g.guide.step is .None { continue }
         let badge = if g.guide.step is .Some(n) { "$n" } else { "" }
-        let tag = Tag { name: "", text: if g.text == "" { g.agent.clone() } else { g.text.clone() }, box: rectangle(b),
+        let tag = Tag { guide: .Some(i), name: "", text: if g.text == "" { g.agent.clone() } else { g.text.clone() }, box: rectangle(b),
             color: g.color, alpha: g.alpha(now), badge: badge, key: false, arrow: if g.guide.style == "arrow" { .Some(rectangle(b)) } else { .None } }
         tag.place(v, font, rectangle(b), mut blocked, g.guide.style == "arrow")
         tags.push(tag)
@@ -104,7 +105,7 @@ fn Painter.labels(p: Painter, s: Stage, v: View, now: i64) -> Vec<Tag> {
         if !v.owns(c.x, c.y) { continue }
         let text = if c.typing_until > now { "Typing…" } else { c.label.clone() ?? "" }
         let target = rect(c.x - 10.0, c.y - 10.0, 20.0, 24.0)
-        let tag = Tag { name: c.name.clone(), text: text, box: target, color: c.color, alpha: c.opacity(now), badge: "", key: c.action == "key", arrow: .None }
+        let tag = Tag { guide: .None, name: c.name.clone(), text: text, box: target, color: c.color, alpha: c.opacity(now), badge: "", key: c.action == "key", arrow: .None }
         tag.place(v, font, target, mut blocked, false)
         tags.push(tag)
     }

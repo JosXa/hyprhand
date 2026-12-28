@@ -9,7 +9,7 @@ pub struct Hit { x: i64, y: i64, bounds: Option<hyprhand.Box>, visible: bool }
 
 linear struct Spot { hit: Hit }
 
-struct Before { focused: Option<str>, x: i64, y: i64 }
+struct Before { focused: Option<str>, x: i64, y: i64, interrupted: bool }
 
 fn pause(millis: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: millis * 1_000_000 }) }
 
@@ -46,7 +46,7 @@ pub fn keyboard_hit(target: hyprhand.target.Aim) -> Hit needs { hyprhand.hypr.Co
 
 fn verify_position(x: i64, y: i64) needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     let (at_x, at_y) = hyprhand.hypr.pointer()?
-    if x != at_x || y != at_y { fail hyprhand.problem("Pointer reached $at_x,$at_y instead of $x,$y; stopped before sending more input") }
+    if x != at_x || y != at_y { fail hyprhand.Problem { why: "Pointer reached $at_x,$at_y instead of $x,$y.", cause: .PointerMoved } }
 }
 
 fn Lease.confirm(lease: Lease, target: hyprhand.target.Aim, hit: Hit) -> Spot
@@ -98,27 +98,37 @@ fn Grip.take(g: Grip) needs { std.sys.Clock, hyprhand.hypr.Compositor } fails { 
 
 fn remember() -> Before needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
     let (x, y) = hyprhand.hypr.pointer()?
-    Before { focused: hyprhand.hypr.focused_address()?, x: x, y: y }
+    Before { focused: hyprhand.hypr.focused_address()?, x: x, y: y, interrupted: false }
 }
 
 fn Desk.give_back(d: Desk, lease: Lease, before: Before) needs { std.sys.Fs, std.sys.Clock, hyprhand.hypr.Compositor, Hands } {
     pause(40)
-    if before.focused is .Some(address) { let _ = try hyprhand.hypr.focus(address) }
-    let _ = try Hands.move_to(lease, before.x, before.y)
+    let current = (try hyprhand.hypr.pointer()).ok()
+    let taken = before.interrupted || (lease.last_pointer is .Some(last) && current != .Some(last))
+    let changed_focus = before.focused is .Some(_) && (try hyprhand.hypr.focused_address()).ok() != .Some(before.focused.clone())
+    if changed_focus && before.focused is .Some(address) { let _ = try hyprhand.hypr.focus(address) }
+    if !taken { let _ = try Hands.move_to(lease, before.x, before.y) }
+    else if changed_focus && current is .Some((x, y)) && (try hyprhand.hypr.pointer()).ok() != current {
+        let _ = try Hands.move_to(lease, x, y)
+    }
     d.mark_layout_change()
 }
 
-pub fn Lease.move_to(lease: Lease, target: hyprhand.target.Aim) -> Hit
-    needs { hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop } fails { hyprhand.Problem }
+pub fn Lease.move_to(mut lease: Lease, target: hyprhand.target.Aim) -> Hit
+    needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop } fails { hyprhand.Problem }
 {
     let hit = locate(target, true)?
     hyprhand.hypr.assert_focus_available()?
-    Hands.move_to(lease, hit.x, hit.y)?
+    if lease.motion != .Instant { Hands.prepare_motion() }
+    let path = plan(hyprhand.hypr.pointer()?, (hit.x, hit.y), lease.motion, .None)?
+    if path.millis == 0 { Hands.move_to(lease, hit.x, hit.y)? }
+    else { Hands.travel(lease, .None, path)? }
     verify_position(hit.x, hit.y)?
+    lease.last_pointer = .Some((hit.x, hit.y))
     hit
 }
 
-pub fn Lease.click(lease: Lease, target: hyprhand.target.Aim, button: Button, count: u64) -> Hit
+pub fn Lease.click(mut lease: Lease, target: hyprhand.target.Aim, button: Button, count: u64) -> Hit
     needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop }
     fails { hyprhand.Problem }
     requires count == 1 || count == 2
@@ -136,72 +146,39 @@ fn Lease.holding(lease: Lease, held: Held, action: || -> Result<(), hyprhand.Pro
     Hands.send(lease, .Up { held: held.clone() })?
 }
 
-@derive(Copy)
-pub struct Path { from_x: i64, from_y: i64, to_x: i64, to_y: i64, millis: i64 }
-
-fn Path.length(path: Path) -> i64 { std.num.max(path.millis, 1) * 1_000_000 }
-
-fn is_between(value: i64, a: i64, b: i64) -> bool { value >= std.num.min(a, b) && value <= std.num.max(a, b) }
-
-pub fn Path.at(path: Path, gone: i64) -> (i64, i64)
-    requires gone >= 0
-    ensures { p => is_between(p.0, path.from_x, path.to_x) && is_between(p.1, path.from_y, path.to_y) }
-    ensures { p => gone < path.length() || (p.0 == path.to_x && p.1 == path.to_y) }
-{
-    let t = std.num.min(gone, path.length()).to_f64() / path.length().to_f64()
-    let x = path.from_x.to_f64() + (path.to_x - path.from_x).to_f64() * t
-    let y = path.from_y.to_f64() + (path.to_y - path.from_y).to_f64() * t
-    (x.round().to_i64(), y.round().to_i64())
-}
-
-fn follow(lease: Lease, path: Path) needs { std.sys.Clock, Hands } fails { hyprhand.Problem } {
-    let began = std.sys.Clock.now().to_i64()
-    loop {
-        pause(8)
-        let gone = std.sys.Clock.now().to_i64() - began
-        let (x, y) = path.at(gone)
-        Hands.move_to(lease, x, y)?
-        if gone >= path.length() { return }
-    }
-}
-
-pub fn Lease.drag(lease: Lease, from: hyprhand.target.Aim, to: hyprhand.target.Aim, button: Button, millis: i64, on_pressed: |Hit, Hit| -> () from { on_pressed }) -> (Hit, Hit)
+pub fn Lease.drag(mut lease: Lease, from: hyprhand.target.Aim, to: hyprhand.target.Aim, button: Button, millis: i64) -> (Hit, Hit)
     needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop }
     fails { hyprhand.Problem }
 {
+    if millis < 0 || millis > 60000 { fail hyprhand.problem("Drag duration must be from 0 to 60000 milliseconds") }
     let start = lease.move_to(from)?
     pause(50)
     let end = locate(to, true)?
+    let path = plan((start.x, start.y), (end.x, end.y), lease.motion, .Some(millis))?
     let Spot { hit } = lease.confirm(from, start)?
-    let path = Path { from_x: hit.x, from_y: hit.y, to_x: end.x, to_y: end.y, millis: millis }
-    if lease.nested {
-        on_pressed(hit, end)
-        Hands.slide(lease, button, path)?
-        check_drop(path)?
-        return (hit, end)
+    let result = if lease.nested { try finish_drag(lease, button, path) } else {
+        try lease.holding(.Buttons { codes: [button.code()] }) {
+            pause(80)
+            try finish_drag(lease, button, path)
+        }
     }
-    lease.holding(.Buttons { codes: [button.code()] }) {
-        pause(80)
-        on_pressed(hit, end)
-        try finish_drag(lease, path)
-    }?
+    if result is .Err(e) {
+        if e.cause == .PointerMoved {
+            fail hyprhand.Problem { why: "Drag interrupted. ${e.why} Releasing the button can drop the item here. Check the drop before retrying.", cause: .DragInterrupted }
+        }
+        fail e
+    }
+    lease.last_pointer = .Some((end.x, end.y))
     (hit, end)
 }
 
-fn finish_drag(lease: Lease, path: Path) needs { std.sys.Clock, Hands, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
-    follow(lease, path)?
-    pause(80)
-    check_drop(path)?
+fn finish_drag(lease: Lease, button: Button, path: Path) needs { std.sys.Clock, Hands, hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
+    Hands.travel(lease, .Some(button), path)?
+    if !lease.nested { pause(80) }
+    verify_position(path.to_x, path.to_y)?
 }
 
-fn check_drop(path: Path) needs { hyprhand.hypr.Compositor } fails { hyprhand.Problem } {
-    let (x, y) = hyprhand.hypr.pointer()?
-    if x != path.to_x || y != path.to_y {
-        fail hyprhand.problem("Drag ended at $x,$y instead of ${path.to_x},${path.to_y}. Check the drop before retrying.")
-    }
-}
-
-pub fn Lease.scroll(lease: Lease, target: hyprhand.target.Aim, notch: Notch, amount: u64) -> Hit
+pub fn Lease.scroll(mut lease: Lease, target: hyprhand.target.Aim, notch: Notch, amount: u64) -> Hit
     needs { std.sys.Clock, hyprhand.hypr.Compositor, Hands, hyprhand.a11y.Desktop }
     fails { hyprhand.Problem }
 {

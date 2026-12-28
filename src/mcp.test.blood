@@ -29,9 +29,19 @@ test "a tool call becomes an order that its own process reads back" {
 test "schemas name the required options and the defaults" {
     assert hyprhand.hypr.field(input_schema("set_value"), "required").encode().contains("\"value\"")
     assert hyprhand.hypr.field(input_schema("wait_for"), "required").encode() == "[\"condition\"]"
+    let list = hyprhand.hypr.field(hyprhand.hypr.field(input_schema("guide"), "properties"), "list")
+    assert hyprhand.hypr.text_of(list, "type") == "boolean"
     let scroll = input_schema("scroll")
     assert hyprhand.hypr.field(scroll, "required").is_null()
     let amount = hyprhand.hypr.field(hyprhand.hypr.field(scroll, "properties"), "amount")
     assert hyprhand.hypr.field(amount, "default").as_f64() == .Some(3.0)
     assert input_schema("skill_path").is_null()
+}
+
+test "every pointer action advertises the same per-call motion choices" {
+    for name in ["move", "click", "drag", "scroll", "type", "do"] {
+        let motion = hyprhand.hypr.field(hyprhand.hypr.field(input_schema(name), "properties"), "motion")
+        assert hyprhand.hypr.text_of(motion, "default") == "natural"
+        assert hyprhand.hypr.field(motion, "enum").encode() == r#"["natural","quick","straight","instant"]"#
+    }
 }

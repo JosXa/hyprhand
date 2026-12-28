@@ -8,6 +8,8 @@ pub struct Reply {
     ok: bool
     at: Option<Vec<i64>>
     agents: Option<Vec<str>>
+    @std.Json(omit_empty: true)
+    guides: Option<Vec<GuideStatus>>
     error: Option<str>
 }
 
@@ -15,15 +17,15 @@ pub struct Letter { to: u64, reply: Reply }
 
 pub struct Heard { letters: Vec<Letter>, redraw: bool }
 
-struct Guest { id: u64, hold: Hold }
+struct Guest { id: u64, hold: Hold, sample: Option<(u32, i64)> }
 
 pub struct Host { stage: Stage, guests: Vec<Guest>, visible: bool, quitting: bool, stepped_at: i64, busy_at: i64, next_track: i64 }
 
 pub fn host(now: i64) -> Host { Host { stage: stage(), guests: [], visible: true, quitting: false, stepped_at: now, busy_at: now, next_track: now } }
 
-fn done() -> Reply { Reply { ok: true, at: .None, agents: .None, error: .None } }
+fn done() -> Reply { Reply { ok: true, at: .None, agents: .None, guides: .None, error: .None } }
 
-fn refusal(why: str) -> Reply { Reply { ok: false, at: .None, agents: .None, error: .Some(why.clone()) } }
+fn refusal(why: str) -> Reply { Reply { ok: false, error: .Some(why.clone()), ..done() } }
 
 fn arrivals(answers: Vec<Answer>) -> Vec<Letter> {
     [Letter { to: a.ticket, reply: Reply { at: .Some([a.x, a.y]), ..done() } } for a in answers if a.ticket != 0]
@@ -31,7 +33,7 @@ fn arrivals(answers: Vec<Answer>) -> Vec<Letter> {
 
 fn only(to: u64, reply: Reply) -> Heard { Heard { letters: [Letter { to: to, reply: reply.clone() }], redraw: false } }
 
-pub fn Host.join(mut h: Host, id: u64) { h.guests.push(Guest { id: id, hold: .Open }) }
+pub fn Host.join(mut h: Host, id: u64) { h.guests.push(Guest { id: id, hold: .Open, sample: .None }) }
 
 pub fn Host.leave(mut h: Host, id: u64) { h.guests.retain({ g => g.id != id }) }
 
@@ -47,10 +49,14 @@ fn Host.hide(mut h: Host, from: u64, now: i64) -> Heard {
     only(from, refusal("this connection already hides the cursors"))
 }
 
-pub fn Host.hear(mut h: Host, from: u64, line: str, now: i64) -> Heard {
+fn Host.receive(mut h: Host, from: u64, line: str, now: i64, outputs: Vec<Output>) -> Heard {
     let message = std.json.decode<Message>(line) catch { _ => return only(from, refusal("this is not a cursor message")) }
     match message.op {
         "ping" => only(from, Reply { agents: .Some([c.name.clone() for c in h.stage.cursors]), ..done() }),
+        "list" => {
+            let .Some(name) = message.agent else { return only(from, refusal("An agent name is required")) }
+            only(from, Reply { guides: .Some(h.list_guides(name, now, outputs)), ..done() })
+        },
         "hide" => h.hide(from, now),
         "quit" => {
             h.quitting = true
@@ -66,14 +72,35 @@ pub fn Host.hear(mut h: Host, from: u64, line: str, now: i64) -> Heard {
             h.stage.annotate(message, now)
             Heard { letters: [Letter { to: from, reply: done() }], redraw: true }
         },
-        "fly" | "drag" => {
+        "fly" | "drag" | "sample" => {
             let letters = arrivals(h.stage.show(message, 0, now))
+            if message.op != "fly" && h.visible && point(message.to) is .Some((x, y)) {
+                for out in outputs {
+                    if !out.view().owns(x, y) { continue }
+                    for i in 0..h.guests.len() {
+                        if h.guests[i].id != from { continue }
+                        h.guests[i].sample = .Some((out.surface, now))
+                        return Heard { letters: letters, redraw: true }
+                    }
+                }
+            }
             letters.push(Letter { to: from, reply: done() })
             Heard { letters: letters, redraw: true }
         },
         "move" | "click" | "type" | "highlight" | "double" | "key" | "typed" | "drop" | "value" | "scroll up" | "scroll down" | "scroll left" | "scroll right" => Heard { letters: arrivals(h.stage.show(message, from, now)), redraw: true },
         _ => only(from, refusal("unknown cursor operation ${message.op}")),
     }
+}
+
+fn Host.framed_samples(mut h: Host, outputs: Vec<Output>) -> Vec<Letter> {
+    let replies: Vec<Letter> = []
+    for i in 0..h.guests.len() {
+        let .Some((surface, at)) = h.guests[i].sample else { continue }
+        if h.visible && outputs.any({ o => o.surface == surface && (o.frame != 0 || o.submitted_at < at) }) { continue }
+        h.guests[i].sample = .None
+        replies.push(Letter { to: h.guests[i].id, reply: done() })
+    }
+    replies
 }
 
 pub fn Host.turn(mut h: Host, now: i64) -> Heard {

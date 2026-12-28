@@ -12,13 +12,18 @@ fn Spec.needed(s: Spec) -> Spec { Spec { required: true, ..s.clone() } }
 
 fn Spec.or(s: Spec, fallback: str) -> Spec { Spec { fallback: .Some(fallback.clone()), ..s.clone() } }
 
+fn motion() -> Spec {
+    text("motion", "For this call: natural (curved, eases in and out), quick (shorter curve), straight (constant speed for lines or sliders), instant (no animation)").or("natural")
+}
+
 pub fn commands() -> Vec<Command> {
     [
         Command {
             name: "do",
-            summary: "Pursue a goal in one window with Jev choosing each next action (fast, cheap); returns a step report",
+            summary: "Pursue a goal in one window with Jev choosing each next action (fast, cheap); returns a step report. Set motion to instant to skip pointer animation for this call.",
             positional: ["goal"],
             options: [
+                motion(),
                 text("goal", "What should be achieved, in plain words; quoted text in it becomes typeable input").needed(),
                 text("in", "Window to work in (default: last used or focused window)"),
                 list("input", "Text the run may type, as value or name=value; repeat for several"),
@@ -85,9 +90,10 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             name: "click",
-            summary: "Click an element (accessibility action first), a window, or x,y",
+            summary: "Click an element (accessibility action first), a window, or x,y. Set motion to instant to skip pointer animation for this call.",
             positional: ["target"],
             options: [
+                motion(),
                 text("target", "eN, window id, or x,y"),
                 text("find", "Describe the target instead; Jev picks it from the accessibility tree or the screenshot of --in (or the last used window)"),
                 text("in", "Treat x,y as relative to this window; window that --find searches"),
@@ -102,9 +108,10 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             name: "move",
-            summary: "Move this agent's cursor to a target (add --physical to also move the real pointer)",
+            summary: "Move this agent's cursor to a target (add --physical to also move the real pointer). Set motion to instant to skip pointer animation for this call.",
             positional: ["target"],
             options: [
+                motion(),
                 text("target", "eN, window id, or x,y"),
                 text("find", "Describe the target instead; Jev picks it from the accessibility tree or the screenshot of --in (or the last used window)"),
                 text("in", "Relative window"),
@@ -115,37 +122,40 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             name: "guide",
-            summary: "Show a temporary, click-through guide on a target without moving the pointer. Replace by id or clear your own guides.",
+            summary: "Show a click-through guide without moving the pointer. Use --list to check your guides, their positions and time left.",
             positional: ["target"],
             options: [
-                text("target", "eN, window or x,y"),
+                text("target", "Track a control (eN), a window or a point (x,y)"),
                 text("in", "Window for relative coordinates"),
                 text("label", "Short note beside the target"),
                 text("style", "arrow, outline or note").or("arrow"),
                 number("step", "Numbered badge from 1 to 99"),
                 text("id", "Name of the guide to update (default: main)"),
                 number("seconds", "Lifetime from 0.5 to 60 seconds").or("6"),
+                flag("list", "Read only this agent's active guides: logical bounds, remainingMs and visibility (presented, hidden or unknown). Filter by --id."),
                 flag("clear", "Remove this agent's guides, or only the specified --id"),
             ],
         },
         Command {
             name: "drag",
-            summary: "Drag with the real pointer from one target to another",
+            summary: "Drag with the real pointer from one target to another. Set motion to instant to skip pointer animation for this call.",
             positional: [],
             options: [
+                motion(),
                 text("from", "Source eN, window, or x,y").needed(),
                 text("to", "Destination eN, window, or x,y").needed(),
                 text("in", "Relative window"),
-                number("duration", "Milliseconds").or("700"),
+                number("duration", "Drag time in ms (default 700, quick 400, instant ignores duration)"),
                 text("button", "Mouse button").or("left"),
                 flag("stay", "Keep focus at the target"),
             ],
         },
         Command {
             name: "type",
-            summary: "Type text: sets accessible text fields directly, otherwise types into the target or last used window",
+            summary: "Type text: sets accessible text fields directly, otherwise types into the target or last used window. Set motion to instant to skip pointer animation for this call.",
             positional: ["text"],
             options: [
+                motion(),
                 text("text", "Text to type").needed(),
                 text("into", "eN text field or window to type into"),
                 text("find", "Describe the text field instead of --into; Jev locates it in --in or the last used window"),
@@ -171,9 +181,10 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             name: "scroll",
-            summary: "Scroll the wheel over a target",
+            summary: "Scroll the wheel over a target. Set motion to instant to skip pointer animation for this call.",
             positional: ["direction"],
             options: [
+                motion(),
                 text("direction", "up, down, left, right").or("down"),
                 number("amount", "Wheel notches").or("3"),
                 text("at", "eN, window, or x,y (default: last used window)"),

@@ -285,7 +285,7 @@ fn Call.run(c: Call, name: str) -> Outcome needs { World } fails { hyprhand.Prob
                 (.None, .Point { x, y }) => hyprhand.target.at_point(x, y, .None, []),
                 _ => c.me.aim(c.need("to"), c.given.text("in"))?,
             }
-            .Data(c.me.drag(from, to, button, (c.given.number("duration") ?? 700.0).to_i64(), c.given.flag("stay"))?)
+            .Data(c.me.drag(from, to, button, (c.given.number("duration") ?? (if c.me.desk.motion == .Quick { 400.0 } else { 700.0 })).to_i64(), c.given.flag("stay"))?)
         },
         "type" => c.type_text()?,
         "key" => c.press()?,
@@ -350,26 +350,26 @@ pub fn invoke(name: str, input: Vec<hyprhand.cli.Entry>, chosen: Option<str>, ca
     let .Some(command) = hyprhand.cli.find_command(hyprhand.cli.commands(), name) else { fail hyprhand.problem("Unknown command \"$name\"") }
     let given = hyprhand.cli.settings(command, input)?
     if name == "skill-path" { return .Words(skill_path()?) }
+    let reduced = std.sys.Env.var("HYPRHAND_REDUCED_MOTION") == .Some("1")
+    let motion = hyprhand.input.parse_motion(given.text("motion") ?? "natural")?
+    if reduced && motion == .Natural { motion = if name == "drag" { .Straight } else { .Instant } }
     let opened = try hyprhand.session.open_session()
     if name == "doctor" { if opened is .Err(e) { return doctor_outside(e.why) } }
     let session = opened?
     std.sys.Fs.make_dir_all(session.state_dir()) catch { e => fail hyprhand.problem("Cannot create ${session.state_dir()}: $e") }
     let agent = hyprhand.agent.identify(chosen, session.state_dir())
-    let desk = hyprhand.input.Desk { directory: session.state_dir(), signature: session.signature.clone(), nested: session.nested, restores: !switched_off("HYPRHAND_RESTORE") }
-    let troupe = hyprhand.cursors.Troupe { directory: session.state_dir(), display: session.display_socket(), name: agent.name.clone(), color: agent.color.clone(), reduced: std.sys.Env.var("HYPRHAND_REDUCED_MOTION") == .Some("1"), complains: std.sys.Env.var_non_empty("HYPRHAND_DEBUG") is .Some(_) }
+    let desk = hyprhand.input.Desk { directory: session.state_dir(), signature: session.signature.clone(), motion: motion, nested: session.nested, restores: !switched_off("HYPRHAND_RESTORE") }
+    let troupe = hyprhand.cursors.Troupe { directory: session.state_dir(), display: session.display_socket(), name: agent.name.clone(), color: agent.color.clone(), reduced: reduced, complains: std.sys.Env.var_non_empty("HYPRHAND_DEBUG") is .Some(_) }
     let call = Call { me: hyprhand.act.Me { agent: agent, desk: desk.clone(), caller: caller }, session: session.clone(), given: given }
     provide {
         hyprhand.hypr.Compositor.Live(session.command_socket()),
         hyprhand.a11y.Desktop.Live(session.bus.clone(), session.uid),
+        hyprhand.cursors.Cursors.Live(troupe, !switched_off("HYPRHAND_CURSOR")),
         hyprhand.input.Hands.Live(session.environment.clone(), session.event_socket(), session.display_socket(), session.nested),
         hyprhand.input.Hands.Noted(desk.clone()),
         hyprhand.capture.Camera.Grim(session.environment.clone()),
         hyprhand.capture.Camera.Unveiled(desk.clone())
     } {
-        if switched_off("HYPRHAND_CURSOR") {
-            provide { hyprhand.cursors.Cursors.Off } { call.run(name)? }
-        } else {
-            provide { hyprhand.cursors.Cursors.Live(troupe) } { call.run(name)? }
-        }
+        call.run(name)?
     }
 }

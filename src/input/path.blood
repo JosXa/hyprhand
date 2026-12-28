@@ -1,0 +1,127 @@
+namespace hyprhand.input
+
+@derive(Copy, Eq, Show)
+pub enum Motion { Natural, Quick, Straight, Instant }
+
+pub fn parse_motion(value: str) -> Motion fails { hyprhand.Problem } {
+    match value {
+        "natural" => .Natural,
+        "quick" => .Quick,
+        "straight" => .Straight,
+        "instant" => .Instant,
+        _ => fail hyprhand.problem("Unknown motion \"$value\". Use natural, quick, straight or instant"),
+    }
+}
+
+pub struct Path {
+    from_x: i64, from_y: i64, to_x: i64, to_y: i64
+    millis: i64
+    bend_x: f64, bend_y: f64, ease: bool
+    screens: Vec<hyprhand.Box>
+}
+
+fn desktop(monitors: Vec<hyprhand.hypr.Monitor>) -> Vec<hyprhand.Box> {
+    let screens: Vec<hyprhand.Box> = []
+    for m in monitors {
+        if m.scale <= 0.0 { continue }
+        let w = (m.width.to_f64() / m.scale).round().to_i64()
+        let h = (m.height.to_f64() / m.scale).round().to_i64()
+        if w > 0 && h > 0 { screens.push(hyprhand.Box { x: m.x, y: m.y, w: w, h: h }) }
+    }
+    screens
+}
+
+fn on_screen(screens: Vec<hyprhand.Box>, x: i64, y: i64) -> bool {
+    for b in screens { if b.contains(x, y) { return true } }
+    false
+}
+
+fn nearest(screens: Vec<hyprhand.Box>, x: i64, y: i64) -> (i64, i64) {
+    let best = (x, y)
+    let distance = 1.0e30f64
+    for b in screens {
+        if b.contains(x, y) { return (x, y) }
+        let px = std.num.max(b.x, std.num.min(x, b.x + b.w - 1))
+        let py = std.num.max(b.y, std.num.min(y, b.y + b.h - 1))
+        let d = (px - x).to_f64().hypot((py - y).to_f64())
+        if d < distance { best = (px, py); distance = d }
+    }
+    best
+}
+
+fn path_between(start: (i64, i64), end: (i64, i64), motion: Motion, drag_ms: Option<i64>, seed: i64, screens: Vec<hyprhand.Box>) -> Path
+    fails { hyprhand.Problem }
+{
+    let (x, y) = start
+    let (tx, ty) = end
+    if !on_screen(screens, tx, ty) { fail hyprhand.problem("Target $tx,$ty is outside the active displays") }
+    let dx = tx.to_f64() - x.to_f64()
+    let dy = ty.to_f64() - y.to_f64()
+    let distance = dx.hypot(dy)
+    let quick = motion == .Quick
+    let pace = if quick { 0.56f64 } else { 1.0f64 }
+    let duration = if distance < 10.0 { 0 } else { ((22.0 + 0.36 * distance).min(410.0) * pace).round().to_i64() }
+    let millis = if motion == .Instant { 0 } else { drag_ms ?? duration }
+    let curved = motion == .Natural || quick
+    let path = Path {
+        from_x: x, from_y: y, to_x: tx, to_y: ty, millis: millis,
+        bend_x: 0.0, bend_y: 0.0, ease: curved, screens: screens.clone(),
+    }
+    if !curved || millis == 0 || distance < 10.0 { return path }
+    let factor = 0.86 + (seed % 283).to_f64() / 1000.0
+    let arc = if drag_ms is .Some(_) { (distance * 0.053).min(38.0) } else { (distance * 0.079).min(84.0) }
+    let sign = if (seed / 283) % 2 == 0 { 1.0f64 } else { -1.0f64 }
+    let lift = sign * factor * arc * (if quick { 0.68 } else { 1.0 })
+    let bx = -dy / distance * lift
+    let by = dx / distance * lift
+    let mid_x = x.to_f64() + dx * 0.5
+    let mid_y = y.to_f64() + dy * 0.5
+    let side = if on_screen(screens, (mid_x + bx * 2.0).round().to_i64(), (mid_y + by * 2.0).round().to_i64()) { 1.0f64 } else { -1.0f64 }
+    path.bend_x = bx * side
+    path.bend_y = by * side
+    path
+}
+
+fn plan(start: (i64, i64), end: (i64, i64), motion: Motion, drag_ms: Option<i64>) -> Path
+    needs { std.sys.Clock, hyprhand.hypr.Compositor } fails { hyprhand.Problem }
+{
+    path_between(start, end, motion, drag_ms, std.sys.Clock.now().to_i64(), desktop(hyprhand.hypr.list_monitors()?))?
+}
+
+fn Path.length(path: Path) -> i64 { path.millis * 1_000_000 }
+
+pub fn Path.at(path: Path, gone: i64) -> (i64, i64)
+    requires gone >= 0
+    ensures { p => on_screen(path.screens, p.0, p.1) }
+    ensures { p => gone < path.length() || (p.0 == path.to_x && p.1 == path.to_y) }
+{
+    if gone >= path.length() { return (path.to_x, path.to_y) }
+    let t = gone.to_f64() / path.length().to_f64()
+    let u = if path.ease { t * t * (3.0 - 2.0 * t) } else { t }
+    let arc = 4.0 * u * (1.0 - u)
+    let x = path.from_x.to_f64() + (path.to_x - path.from_x).to_f64() * u + path.bend_x * arc
+    let y = path.from_y.to_f64() + (path.to_y - path.from_y).to_f64() * u + path.bend_y * arc
+    nearest(path.screens, x.round().to_i64(), y.round().to_i64())
+}
+
+fn Path.follow(path: Path, step: |i64, i64| -> Result<(), hyprhand.Problem> from { step })
+    needs { std.sys.Clock, hyprhand.hypr.Compositor } fails { hyprhand.Problem }
+{
+    let began = std.sys.Clock.now().to_i64()
+    let (last_x, last_y) = (path.from_x, path.from_y)
+    let sampled = began
+    loop {
+        let wait = sampled + 8_000_000 - std.sys.Clock.now().to_i64()
+        if path.millis > 0 && wait > 0 { std.sys.Clock.sleep(std.time.Duration { ns: wait }) }
+        sampled = std.sys.Clock.now().to_i64()
+        let gone = sampled - began
+        let (x, y) = path.at(gone)
+        verify_position(last_x, last_y)?
+        if x != last_x || y != last_y || gone >= path.length() {
+            step(x, y)?
+            last_x = x
+            last_y = y
+        }
+        if gone >= path.length() { return }
+    }
+}

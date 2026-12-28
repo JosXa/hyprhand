@@ -91,8 +91,9 @@ fn check_tiles(s: Stage, separate: bool) needs { std.test.Asserts } fails { svg.
         let v = View { x: 10.0, y: 5.0, width: 700.0 / scale, height: 600.0 / scale, scale: scale }
         let whole = Area { x0: 0, y0: 0, x1: 700, y1: 600 }
         let now = 300 * MS
-        let picture = p.paint(s, v, whole, now)?
-        let areas = p.areas(s, v, now)
+        let tags = p.labels(s, v, now)
+        let picture = p.paint(s, v, whole, now, tags)?
+        let areas = areas(s, v, tags, now)
         if separate { assert areas.len() > 1 }
         let inked = 0u64
         for y in 0i64..600 {
@@ -105,7 +106,7 @@ fn check_tiles(s: Stage, separate: bool) needs { std.test.Asserts } fails { svg.
         assert inked > 500
         for area in areas {
             let part = area.overlap(whole)
-            let tile = p.paint(s, v, part, now)?
+            let tile = p.paint(s, v, part, now, tags)?
             for y in part.y0..part.y1 {
                 for x in part.x0..part.x1 {
                     for channel in 0i64..4 {

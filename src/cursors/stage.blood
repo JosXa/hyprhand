@@ -2,6 +2,7 @@ namespace hyprhand.cursors
 
 const SECOND: i64 = 1_000_000_000
 const LINGER: i64 = 3_500_000_000
+const TRAIL: i64 = 120_000_000
 const FADE: i64 = 800_000_000
 pub const RIPPLE: i64 = 550_000_000
 pub const HIGHLIGHT: i64 = 1_100_000_000
@@ -56,7 +57,7 @@ pub struct Cursor {
     typing_until: i64
     action: str
     reduced: bool
-    wake: Option<Travel>
+    samples: Vec<(i64, f64, f64)>
 }
 
 @derive(Copy, Eq, Show)
@@ -109,8 +110,7 @@ fn Cursor.arrive(mut c: Cursor, click: bool, ticket: u64, now: i64) -> Answer {
 fn Cursor.set_off(mut c: Cursor, m: Message, x: f64, y: f64, ticket: u64, now: i64) -> Option<Answer> {
     let click = m.op == "click" || m.op == "double"
     let distance = (x - c.x).hypot(y - c.y)
-    c.wake = .None
-    if distance < 1.0 || (c.reduced && m.op != "drag") {
+    if distance < 1.0 || m.travel_ms == .Some(0.0) || c.reduced {
         c.x = x
         c.y = y
         return .Some(c.arrive(click, ticket, now))
@@ -126,12 +126,6 @@ fn Cursor.set_off(mut c: Cursor, m: Message, x: f64, y: f64, ticket: u64, now: i
         x1: x, y1: y,
         began: now, duration: (millis.clamp(1.0, 60000.0) * 1_000_000.0).to_i64(),
         straight: straight, click: click, ticket: ticket,
-    }
-    if millis == 0.0 {
-        if m.op == "move" { c.wake = .Some(Travel { began: now - 120_000_000, duration: 120_000_000, straight: true, ..trip }) }
-        c.x = x
-        c.y = y
-        return .Some(c.arrive(click, ticket, now))
     }
     c.travel = .Some(trip)
     .None
@@ -162,11 +156,14 @@ pub fn Stage.show(mut s: Stage, m: Message, ticket: u64, now: i64) -> Vec<Answer
             let (x, y) = point(m.from) ?? point(m.to) ?? (0.0, 0.0)
             s.cursors.push(Cursor {
                 name: name, color: parse_color(m.color.clone() ?? ""), label: .None, x: x, y: y,
-                travel: .None, ripples: [], highlights: [], last_active: now, typing_until: 0, action: m.op.clone(), reduced: false, wake: .None,
+                travel: .None, ripples: [], highlights: [], last_active: now, typing_until: 0, action: m.op.clone(), reduced: false, samples: [],
             })
             s.cursors.len() - 1
         },
     }
+    if m.op == "sample" || m.op == "drag" {
+        if point(m.to) is .Some((x, y)) { s.cursors[at].samples.push((now, x, y)) }
+    } else if m.op == "fly" { s.cursors[at].samples.clear() }
     let began_typing = s.cursors[at].last_active
     let completed = m.op == "typed" && s.cursors[at].action == "type"
     s.cursors[at].last_active = now
@@ -195,7 +192,7 @@ pub fn Stage.show(mut s: Stage, m: Message, ticket: u64, now: i64) -> Vec<Answer
 fn Cursor.step(mut c: Cursor, now: i64) -> Option<Answer> {
     c.ripples.retain({ r => now - r.began < RIPPLE })
     c.highlights.retain({ h => now - h.began < HIGHLIGHT })
-    if c.wake is .Some(w) { if now >= w.began + w.duration + 120_000_000 { c.wake = .None } }
+    c.samples.retain({ sample => now - sample.0 < TRAIL })
     let .Some(t) = c.travel else { return .None }
     let progress = t.progress(now)
     let (x, y) = t.position(progress)
@@ -239,7 +236,12 @@ pub fn Stage.next_change(s: Stage, now: i64) -> Option<i64> {
     }
     for c in s.cursors {
         let fades = std.num.max(c.last_active, c.typing_until) + LINGER
-        let moving = c.travel is .Some(_) || c.wake is .Some(_) || (c.action.starts_with("scroll") && now < c.last_active + RIPPLE) || c.ripples.len() > 0 || c.highlights.len() > 0
+        let following = c.action == "sample" || c.action == "drag"
+        if following && c.samples.len() > 0 {
+            let expires = c.last_active + TRAIL
+            soonest = .Some(std.num.min(soonest ?? expires, expires))
+        }
+        let moving = c.travel is .Some(_) || (!following && c.samples.len() > 0) || (c.action.starts_with("scroll") && now < c.last_active + RIPPLE) || c.ripples.len() > 0 || c.highlights.len() > 0
         let change = if moving || fades <= now { now } else if c.typing_until > now { c.typing_until } else { fades }
         soonest = .Some(std.num.min(soonest ?? change, change))
     }

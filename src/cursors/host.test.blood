@@ -1,5 +1,7 @@
 namespace hyprhand.cursors
 
+fn Host.hear(mut h: Host, from: u64, line: str, now: i64) -> Heard { h.receive(from, line, now, []) }
+
 fn line(op: str) -> str { std.json.encode(order(op)) }
 
 fn move_line(agent: str, x: f64) -> str { std.json.encode(Message { agent: .Some(agent.clone()), from: .Some([0.0, 0.0]), to: .Some([x, 0.0]), straight: .Some(true), ..order("move") }) }

@@ -32,6 +32,8 @@ test "words after switches stay positional and the last positional takes the res
 }
 
 test "settings are typed, defaulted and complete" {
+    let guides = prepare(["guide", "--list", "--id", "sun"])?
+    assert guides.flag("list") && guides.text("id") == .Some("sun") && !guides.flag("clear")
     let click = prepare(["click", "e3", "--stay", "false", "--min-confidence", "0.6"])?
     assert click.text("target") == .Some("e3")
     assert click.number("min-confidence") == .Some(0.6)
@@ -72,4 +74,13 @@ test "an optional argument left blank counts as not given" {
         assert with.names == without.names
         assert with.values == without.values
     }
+}
+
+test "motion overrides only the requested call" {
+    for name in ["move", "click", "scroll"] {
+        assert prepare([name.clone(), "--motion", "instant"])?.text("motion") == .Some("instant")
+        assert prepare([name.clone()])?.text("motion") == .Some("natural")
+    }
+    assert prepare(["drag", "--from", "e1", "--to", "e2", "--motion", "straight"])?.text("motion") == .Some("straight")
+    assert prepare(["drag", "--from", "e1", "--to", "e2"])?.text("motion") == .Some("natural")
 }
