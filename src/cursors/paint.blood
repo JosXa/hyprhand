@@ -59,7 +59,7 @@ fn Painter.tag(mut p: Painter, mut b: hyprhand.drawing.Brush, tag: Tag) {
     let mid = r.y + r.h / 2.0
     let a = tag.alpha
     if tag.arrow is .Some(target) { p.arrow(mut b, r, target, tag.color, a) }
-    let radius = if tag.name == "" { 10.0 } else { r.h / 2.0 }
+    let radius = r.h / 2.0
     for d in [2.0f64, 4.0] { p.rounded(mut b, rect(r.x - d, r.y - d + 2.0, r.w + d * 2.0, r.h + d * 2.0), radius + d, 0, 0.095 * a) }
     p.rounded(mut b, r, radius, 0x12141a, a * 0.97)
     p.pen.stroke(mut b, 1.0, hyprhand.drawing.tint(WHITE, 0.24 * a))
