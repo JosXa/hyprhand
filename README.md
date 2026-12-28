@@ -16,7 +16,7 @@ Give your coding agent hands on your [Hyprland](https://hyprland.org) desktop. I
 
 ## Install
 
-hyprhand is [houseplant software](https://www.hannahilea.com/blog/houseplant-programming) 🪴: "tiny software just for yourself", as Hannah Robertson puts it. It grows on my desktop (CachyOS, Hyprland, three monitors), and I tend it when a leaf wilts or it outgrows its pot. Cuttings are welcome: take one and let your agent repot it on your machine. From then on it is yours to water, because "once a plant/code has taken up residence in your home, it is no longer my responsibility." Pull requests may or may not take root. Happy growing!
+hyprhand is [houseplant software](https://www.hannahilea.com/blog/houseplant-programming) 🪴: "tiny software just for yourself", as Hannah Robertson puts it. It grows on my desktop (CachyOS, Hyprland, three monitors), and I tend it when a leaf wilts or it outgrows its pot. Cuttings are welcome: take one and let your agent repot it on your machine. From then on, it's yours to water. Pull requests may or may not take root. Happy growing!
 
 ```bash
 git clone https://github.com/JosXa/hyprhand.git ~/hyprhand
@@ -32,7 +32,13 @@ sudo pacman -S clang grim ydotool wtype wlrctl wf-recorder at-spi2-core gtk3 fon
 systemctl --user enable --now ydotool
 ```
 
-For the Jev features, create a key at [console.typesafe.ai/keys](https://console.typesafe.ai/keys) and export it as `TYPESAFE_API_KEY`. Everything else works without it.
+**TypeSafe Jev is optional.** Only these commands and flags need an API key:
+
+- `hyprhand find "the Send button"` locates a control by description. Use `hyprhand click --find "the Send button"` to click it in one step.
+- `hyprhand check "the upload is complete"` checks the window once. `hyprhand wait-for "the upload is complete"` repeats the check until it passes or times out.
+- `hyprhand do "Open Settings, then select Appearance"` follows a sequence of instructions in one window.
+
+To use Jev, [create an API key](https://console.typesafe.ai/keys) and export it as `TYPESAFE_API_KEY`.
 
 Check the setup:
 
