@@ -107,7 +107,7 @@ Choose `quick` for a faster, shallower curve, `straight` for drawing lines or dr
 ## Working on it
 
 <!-- Toolchain in package.blood and checks in .github/workflows/ci.yml -->
-The project pins Blood 0.0.25. Run the compiler checks and tests without a desktop:
+The project pins Blood 0.0.26. Run the compiler checks and tests without a desktop:
 
 ```bash
 blood pkg fetch
